@@ -125,7 +125,10 @@ func (s *server) shopGameRedeem(w http.ResponseWriter, r *http.Request, baasUser
 
 // gameIconID is each hosted game's Switch title id: its icon heads the game's section (the website draws the same
 // icon, /titles/icon/<id>).
-var gameIconID = map[string]string{"dst": "010090100E334000"}
+var gameIconID = map[string]string{
+	"dst":          "010090100E334000",
+	"stumble-guys": "0100A9E01AE9A000",
+}
 
 var gameIcons sync.Map // game -> iconBlob
 
