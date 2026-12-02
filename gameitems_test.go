@@ -75,7 +75,7 @@ func TestGameItemArtRelay(t *testing.T) {
 	}
 	// An item with no art of its own is not dressed up with the game's icon; the game's icon heads its section.
 	icon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/titles/icon/010090100E334000" {
+		if r.URL.Path == "/titles/icon/010090100E334000" || r.URL.Path == "/titles/icon/0100A9E01AE9A000" {
 			w.Header().Set("Content-Type", "image/jpeg")
 			w.Write([]byte("JPG"))
 			return
@@ -88,6 +88,9 @@ func TestGameItemArtRelay(t *testing.T) {
 		t.Fatalf("no icon stand-in: %d", rec.Code)
 	}
 	if rec := shopReq(s, "GET", "/ashigaru/api/v1/game-items/icon?game=dst", "", ""); rec.Code != 200 || rec.Body.String() != "JPG" {
-		t.Fatalf("game icon: %d %q", rec.Code, rec.Body.String())
+		t.Fatalf("game icon dst: %d %q", rec.Code, rec.Body.String())
+	}
+	if rec := shopReq(s, "GET", "/ashigaru/api/v1/game-items/icon?game=stumble-guys", "", ""); rec.Code != 200 || rec.Body.String() != "JPG" {
+		t.Fatalf("game icon stumble-guys: %d %q", rec.Code, rec.Body.String())
 	}
 }
