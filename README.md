@@ -32,6 +32,19 @@ NX_CORE_URL=http://openpak-nx-baas:20070 go run .
 - [Store design](docs/native-shop.md)
 - [Store admin API](docs/store-admin-api.md)
 
+## Local testing and contributing
+
+Run the clean-checkout check without owner credentials or production access:
+
+```sh
+GOWORK=off go vet ./... && GOWORK=off go test -race ./...
+```
+
+Tests use synthetic shop catalog/entitlement fixtures and a throwaway signing key; `nx-common` is vendored so the module builds standalone.
+
+- **Quickstart & starter tasks:** [Repository quickstarts](https://docs.openpak.org/contributors/quickstarts/) · [Contributor backlog](https://docs.openpak.org/contributors/backlog/) · [Ports](https://docs.openpak.org/contributors/ports/)
+- **Owner & triage:** `switch` team · [Issues](https://github.com/openpak/nx-shop/issues) · [CONTRIBUTING.md](https://github.com/openpak/.github/blob/main/CONTRIBUTING.md) · [SECURITY.md](https://github.com/openpak/.github/blob/main/SECURITY.md)
+
 ## Licence
 
 AGPL-3.0-only. See [LICENSE](LICENSE).
