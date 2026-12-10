@@ -72,44 +72,33 @@ func validIdbe(platform string, b []byte) error {
 	return nil
 }
 
-// nintendoClass2CAG3 is the public root Nintendo's CDN certificates chain to (it is in
-// the console's own trust store, ssl_TrustedCerts.bdf). Pinned so the relay trusts only
-// Nintendo for these files.
-const nintendoClass2CAG3 = `-----BEGIN CERTIFICATE-----
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
-REDACTED_CA_LINE
------END CERTIFICATE-----
-`
+func loadIDBECA() []byte {
+	if raw := strings.TrimSpace(os.Getenv("NX_SHOP_IDBE_CA_PEM")); raw != "" {
+		return []byte(raw)
+	}
+	path := strings.TrimSpace(os.Getenv("NX_SHOP_IDBE_CA_FILE"))
+	if path == "" {
+		path = "/etc/openpak/nintendo-ca-g3.pem"
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return b
+}
 
 var errIdbeMiss = errors.New("no icon data upstream")
 
 // idbeFetch downloads one file from Nintendo's CDN; a variable so tests stand in for it.
 var idbeFetch = func(platform, name string) ([]byte, time.Time, error) {
+	caPEM := loadIDBECA()
+	if len(caPEM) == 0 {
+		return nil, time.Time{}, errIdbeMiss
+	}
 	pool := x509.NewCertPool()
-	pool.AppendCertsFromPEM([]byte(nintendoClass2CAG3))
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, time.Time{}, errIdbeMiss
+	}
 	// The CDN's leaf names itself only in the legacy Common Name (*.cdn.nintendo.net, no
 	// SAN), which Go's hostname check refuses. So the chain is verified against the
 	// pinned root here, and the name against the Common Name.
