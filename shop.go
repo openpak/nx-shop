@@ -394,7 +394,7 @@ func (s *server) shopIcon(w http.ResponseWriter, r *http.Request) {
 		// A neutral placeholder keeps grids usable when an icon is missing; never a
 		// third-party image, just the OpenPak mark the link pages already carry.
 		w.Header().Set("Content-Type", "image/svg+xml")
-		fmt.Fprint(w, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="16" fill="#4338ca"/><circle cx="64" cy="64" r="34" fill="none" stroke="#fff" stroke-width="8" opacity=".9"/><circle cx="64" cy="64" r="10" fill="#fff" opacity=".95"/></svg>`)
+		fmt.Fprint(w, shopPlaceholderIcon)
 		return
 	}
 	b, err := os.ReadFile(s.shop.dir + "/" + t.IconPath)
@@ -654,19 +654,16 @@ func storePage() string {
 // visible Back and Close (touch has no B button), and the one bold element is the selection
 // cursor, which also grows the focused tile a little so it reads from across a room.
 const storeCSS = `
-/* The website's design tokens (website/web/src/input.css, 2026-10 "console HOME menu" redesign):
-   cool grey shell, white tiles, slate ink, indigo for primary, and a cyan selection cursor that
-   marks hover, focus and the selected thing only. Flat colours, no gradients. Sized for the
-   1280x~650 the console leaves the page: units are vh so the layout follows that height. */
-:root{color-scheme:light dark;--paper:#f1f4f8;--paper-2:#e7ecf3;--raised:#ffffff;--sunk:#dde4ee;--ink:#0f172a;--ink-2:#334155;--muted:#5b697d;--faint:#8c99ad;
---line:#dce3ed;--line-2:#c2ccdb;--cursor:#0891b2;--cursor-2:#22d3ee;
---accent:#1d4ed8;--accent-2:#2563eb;--accent-weak:#e8f0fe;--accent-line:#bfd4fc;--on-accent:#fff;
+/* Relay tokens shared with the website. Viewport units adapt to the console browser. */
+:root{color-scheme:light dark;--paper:#f5f7f9;--paper-2:#e7ecf3;--raised:#ffffff;--sunk:#dde4ee;--ink:#142938;--ink-2:#334155;--muted:#506374;--faint:#8c99ad;
+--line:#dce3ed;--line-2:#c2ccdb;--cursor:#007d79;--cursor-2:#53d3c4;
+--accent:#006e6a;--accent-2:#007d79;--accent-weak:#e0f5f1;--accent-line:#a6dcd5;--on-accent:#fff;
 --ok:#0d8a4b;--ok-weak:#e3f7ec;--ok-line:#a7e3c3;--bad:#dc2626;--bad-weak:#feecec;--bad-line:#f7bcbc;
 --warn:#b45309;--warn-weak:#fef5e1;--warn-line:#f5d694;
 --shadow-sm:0 1px 2px rgba(15,23,42,.05);--shadow:0 1px 2px rgba(15,23,42,.05),0 8px 20px -10px rgba(15,23,42,.18)}
-@media (prefers-color-scheme:dark){:root{--paper:#0f141d;--paper-2:#151c28;--raised:#1a2232;--sunk:#0a0e15;--ink:#f1f5f9;--ink-2:#cbd5e1;--muted:#8b9bb2;--faint:#5f6f86;
---line:#243044;--line-2:#33435d;--cursor:#22d3ee;--cursor-2:#7ef2ff;
---accent:#60a5fa;--accent-2:#93c5fd;--accent-weak:#142544;--accent-line:#25467d;--on-accent:#081226;
+@media (prefers-color-scheme:dark){:root{--paper:#0b1c29;--paper-2:#151c28;--raised:#142938;--sunk:#0a0e15;--ink:#f1f5f9;--ink-2:#cbd5e1;--muted:#8b9bb2;--faint:#5f6f86;
+--line:#243044;--line-2:#33435d;--cursor:#53d3c4;--cursor-2:#92ebdc;
+--accent:#53d3c4;--accent-2:#92ebdc;--accent-weak:#103635;--accent-line:#24635f;--on-accent:#0b1c29;
 --ok:#34d399;--ok-weak:#0f2c23;--ok-line:#1d5744;--bad:#fb7185;--bad-weak:#331620;--bad-line:#6b2638;
 --warn:#fbbf24;--warn-weak:#33260f;--warn-line:#694c1a;
 --shadow-sm:0 1px 2px rgba(0,0,0,.35);--shadow:0 2px 4px rgba(0,0,0,.32),0 10px 24px -10px rgba(0,0,0,.65)}}

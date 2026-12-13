@@ -448,4 +448,9 @@ func shopTitleText(t *ShopTitle) (string, map[string]any) {
 
 // shopPlaceholderIcon is the neutral mark the shop grid falls back to; kept
 // here so the friends art route and the shop agree on what "no icon" looks like.
-const shopPlaceholderIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="16" fill="#4338ca"/><circle cx="64" cy="64" r="34" fill="none" stroke="#fff" stroke-width="8" opacity=".9"/><circle cx="64" cy="64" r="10" fill="#fff" opacity=".95"/></svg>`
+const shopPlaceholderIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="32" fill="#f5f7f9"/>
+  <g transform="translate(12 12) scale(.8125)">
+  <g transform="rotate(-35 64 64)"><path fill="#007d79" d="M60 6H69C92 6 111 19 119 39H92C86 32 78 29 68 29H60C39 29 28 41 28 62V82H5V62C5 28 26 6 60 6Z"/><path fill="#142938" transform="rotate(180 64 64)" d="M60 6H69C92 6 111 19 119 39H92C86 32 78 29 68 29H60C39 29 28 41 28 62V82H5V62C5 28 26 6 60 6Z"/><circle cx="49" cy="64" r="10.5" fill="#007d79"/><circle cx="79" cy="64" r="10.5" fill="#142938"/></g>
+  </g>
+</svg>`
