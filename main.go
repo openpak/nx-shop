@@ -155,6 +155,8 @@ func (s *server) internalAPI() http.Handler {
 }
 
 func main() {
+	listeners := newHTTPGroup()
+	defer listeners.stop()
 	key, err := nxjwt.LoadRSAKey(getenv("BAAS_SIGNING_KEY", "/keys/baas_signing_key.pem"))
 	if err != nil {
 		log.Fatalf("%s signing key: %v", logPrefix, err)
@@ -178,18 +180,19 @@ func main() {
 		penne:    penne,
 		shopCore: newShopCoreClient(os.Getenv("NX_SHOP_CORE_URL"), os.Getenv("NX_SHOP_CORE_KEY")),
 	}
-	go func() {
+	{
 		addr := getenv("NX_API_ADDR", ":20070")
 		log.Printf("%s internal API listening %s (store admin, forwarded console routes)", logPrefix, addr)
-		log.Fatal(http.ListenAndServe(addr, s.internalAPI()))
-	}()
+		listeners.listen(&http.Server{Addr: addr, Handler: s.internalAPI()})
+	}
 	go s.watchVersionList(30 * time.Second)
 	srv := &http.Server{
 		Addr: getenv("NX_ADDR", ":21000"), Handler: s,
 		TLSConfig: nxtls.ServerConfig(logPrefix, fixedNames, getenv("NX_CA_DIR", "/data/ca"), debug),
 	}
 	log.Printf("%s listening %s; shop data %s; core %s; titles=%d", logPrefix, srv.Addr, shopDir, coreURL, len(s.shop.Catalog))
-	log.Fatal(srv.ListenAndServeTLS("", ""))
+	listeners.start(srv, func() error { return srv.ListenAndServeTLS("", "") })
+	listeners.wait()
 }
 
 // ---------- debug recorder (nx-baas main.go) ----------

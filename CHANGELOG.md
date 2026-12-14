@@ -1,5 +1,9 @@
 # Changelog -- nx-shop
 
+## v0.5.6 — 2026-12-14
+
+- Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.
+
 ## v0.5.1 -- 2026-12-02
 
 - Cards #141, #148: add `stumble-guys` (`0100A9E01AE9A000`) to `gameIconID` so `GET /ashigaru/api/v1/game-items/icon?game=stumble-guys` serves the Stumble Guys Switch title icon for its Game Items section header.
