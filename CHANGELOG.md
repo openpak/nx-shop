@@ -1,5 +1,9 @@
 # Changelog -- nx-shop
 
+## v0.5.7 — 2026-12-16
+
+- Return an empty consumables array when a Switch game such as Fall Guys asks for paid product groups. Keep the existing device and account checks.
+
 ## v0.5.6 — 2026-12-14
 
 - Handle termination during service restarts. Allow active requests up to six seconds to finish. Long-lived connections can close at the deadline.

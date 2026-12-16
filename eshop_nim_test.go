@@ -814,3 +814,37 @@ func TestPearljamConsumableListIsEmptyAndKeepsNoTokens(t *testing.T) {
 		t.Errorf("the application id is missing from the dump:\n%s", b)
 	}
 }
+
+func TestPearljamApplicationConsumables(t *testing.T) {
+	t.Setenv("NX_DATA", t.TempDir())
+	s := shopServerFor(t)
+	const prefix = "https://pearljam.hac.lp1.eshop.nintendo.net/civil/v1/applications/"
+	for _, tc := range []struct {
+		id           string
+		auth, listed bool
+	}{
+		{"0100c3c015738000", true, true}, {"0100C3C015738000", true, true}, {"0100c3c015738000", false, false}, {"invalid", true, false},
+	} {
+		req := httptest.NewRequest("GET", prefix+tc.id+"/consumables?country=IE&lang=en-GB", nil)
+		req.Header.Set("X-DeviceAuthorization", "Bearer "+deviceTokenFor(s, testDevice))
+		if tc.auth {
+			req.Header.Set("Authorization", "Bearer "+nsaIDTokenFor(s, testCore(s).userByPID(7).ID))
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if !tc.auth {
+			if w.Code != 401 {
+				t.Fatal(w.Code)
+			}
+			continue
+		}
+		var body map[string]any
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &body) != nil {
+			t.Fatal(w.Code)
+		}
+		groups, ok := body["consumables"].([]any)
+		if ok != tc.listed || len(groups) != 0 || ok && (body["total"] != float64(0) || body["length"] != float64(0)) {
+			t.Fatalf("invalid groups for %s", tc.id)
+		}
+	}
+}

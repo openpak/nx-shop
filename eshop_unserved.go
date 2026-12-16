@@ -85,6 +85,13 @@ func (s *server) pearljam(w http.ResponseWriter, r *http.Request, body []byte) {
 			"message": "pearljam " + endpoint + " needs a valid device token and account token"}})
 		return
 	}
+	// Switch games enumerate product groups before requesting individual items.
+	// Fall Guys expects a list even when the shop offers no paid products.
+	if endpoint == "civil" && r.Method == http.MethodGet && applicationConsumablesPath.MatchString(p) {
+		log.Printf("[shop] pearljam civil GET %s -> 200 empty product groups", p)
+		writeJSON(w, 200, map[string]any{"length": 0, "total": 0, "consumables": []any{}})
+		return
+	}
 	// A game's list of consumable products for sale on the eShop (Don't Starve Together asks for BOLTPACKS0000001 when
 	// it opens the main menu and again before its in-game Shop). OpenPak sells nothing for money: the honest answer is
 	// an empty list. Without "consumable_items" the game logs "Error parsing JSON while receiving product list" and its
@@ -98,6 +105,8 @@ func (s *server) pearljam(w http.ResponseWriter, r *http.Request, body []byte) {
 		endpoint, r.Method, p, r.Header.Get("X-Nintendo-Application-Id"))
 	writeJSON(w, 200, map[string]any{})
 }
+
+var applicationConsumablesPath = regexp.MustCompile(`^/civil/v1/applications/[0-9A-Fa-f]{16}/consumables$`)
 
 // consumableItemsPath is "/civil/v1/consumables/<consumable id>/items".
 var consumableItemsPath = regexp.MustCompile(`^/civil/v1/consumables/[A-Za-z0-9_-]+/items$`)

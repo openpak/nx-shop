@@ -217,7 +217,7 @@ hardware-confirmed.
 | `bvc-hac-<env>.cdn.nintendo.net/<major>-<minor>-<micro>` | **served from the operator blocklist** (after v0.16.0): a listed version gets Akamai's 200 (empty `text/plain`, ETag, Last-Modified), anything else Akamai's 10-byte 404 `Not found\n` with no Content-Type | NIM builder `0x1ed990` formats the first three bytes of `set:sys` GetFirmwareVersion; the check `0x238460` turns any success into NIM's own error `0x3fc89` (2137-8164) and an HTTP 404 (`0x39d889`, per the status map at `0x1a56f0`) into success. Headers and bodies copied from `bvc-hac-lp1.cdn.nintendo.net` on 2026-09-23 (see "Firmware blocklist" below) |
 | beach `/v1/devices/redeemed_status` | **served** (after v0.16.0 from the device's bundle): `{digital_bundle, pre_install:false}` | NIM `0x234540`: both keys required (else `0x15489`); the reply handler (`0x234a50`) stores each bool as sent, and `0x234540` sets caller flag bit 0 when `digital_bundle` is false and bit 1 when `pre_install` is false. The booleans read "redeemed"; false is the "not yet redeemed" signal |
 | beach `/v1/devices/digital_bundle/contents?shop_id=4` | **served** (after v0.16.0 from the catalog): the device's bundled applications | NIM `0x234bd0`, handler vtable `0x328ed8`: `$.contents[]` (max 64) of `{application_id (hex string, base-16), is_upgrade_edition (bool), redeemed (bool)}`, top-level `$.redeemed` (bool). `shop_id` is the constant 4. The IPC result copies the count, the 64 ids (+8), the 64 upgrade flags (+0x208) and the 64 redeemed flags (+0x248) |
-| pearljam `/civil`, `/sugar` | v0.16.0: recorded 404. **After v0.16.0: auth-checked `200 {}` for any suffix and verb, full request kept** (see "pearljam" below) | `0x22e430` sugar (60 s, 10 attempts), `0x22eb70` civil (60 s, 30 attempts), runner `0x22d410`, error reader `0x22e620`, success sink `0x2314b0`, persisted queue `0x1a64e0`; traced to its IPC caller below |
+| pearljam `/civil`, `/sugar` | v0.16.0: recorded 404. **After v0.16.0: authenticated empty product lists and a `200 {}` fallback** (see "pearljam" below) | `0x22e430` sugar (60 s, 10 attempts), `0x22eb70` civil (60 s, 30 attempts), runner `0x22d410`, error reader `0x22e620`, success sink `0x2314b0`, persisted queue `0x1a64e0`; traced to its IPC caller below |
 
 
 ## After v0.16.0: the P2 leftovers made real
@@ -331,8 +331,15 @@ Traced to its caller (scratch in `ghidra-p2/out/rpj1`–`rpj13`):
 
 OpenPak therefore accepts every suffix and verb under `/civil` and `/sugar`, checks each
 endpoint's two tokens against its own keys, keeps the full request (log plus
-`$NX_DATA/pearljam/<time>-<endpoint>.txt`) and answers `200 {}`, the smallest success. Bad
+`$NX_DATA/pearljam/<time>-<endpoint>.txt`) and defaults to `200 {}` for unknown operations. Bad
 or missing tokens get `401 {"error":{"code":"0401","message":…}}`, the one field NIM reads.
 **Unverified on hardware:** which applet drives it, the suffixes and bodies it sends, and
 whether that applet expects fields in a success body. The kept requests are what settles
 it.
+
+Authenticated product discovery returns an empty list because OpenPak offers no
+real-money products. Fall Guys reads `consumables` from
+`GET /civil/v1/applications/<16-digit hexadecimal title ID>/consumables` before
+it displays its store. Don’t Starve Together reads `consumable_items` from
+`GET /civil/v1/consumables/<id>/items`. Both responses have zero length and
+total. The games read Rewards balances and cosmetic offers separately.
