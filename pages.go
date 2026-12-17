@@ -110,10 +110,10 @@ body.console{font-size:20px;padding:40px 56px;align-items:flex-start}
 `
 
 // footerJS drives the console's own button bar through window.nx.footer (the web applet's
-// footer API: setAssign(button, label, callback) and unsetAssign(button)). Only Confirm and
-// Back are shown, as on Nintendo's pages: the browser's End (X) and zoom (R/L) assignments are
-// removed, and L/R are given to the page when it wants them. Nothing here is confirmed on
-// 22.5.0 hardware, so what the footer object offers and every call's outcome are reported.
+// footer API: setAssign(button, label, callback), setDefaultAssign(button), and
+// unsetAssign(button)). The browser's End (X) and zoom (R/L) assignments are removed unless
+// claimed by handlers, and A is kept on its native default assignment so selecting buttons and
+// opening the on-screen keyboard (swkbd) on text inputs work natively on Switch hardware.
 const footerJS = `
 function nxFooterSetup(handlers,rep){
  var f=window.nx&&window.nx.footer;
@@ -123,8 +123,8 @@ function nxFooterSetup(handlers,rep){
  function call(name,args){try{var r=f[name].apply(f,args);out.calls[name+'('+args[0]+')']=String(r);}catch(e){out.calls[name+'('+args[0]+')']='!'+String(e);}}
  var drop=['X','Y','L','R','ZL','ZR','Plus','Minus'];
  for(var i=0;i<drop.length;i++){if(!handlers[drop[i]]&&typeof(f.unsetAssign)==='function'){call('unsetAssign',[drop[i]]);}}
+ if(!handlers.A&&typeof(f.setDefaultAssign)==='function'){call('setDefaultAssign',['A']);}
  if(typeof(f.setAssign)==='function'){
-  call('setAssign',['A','Confirm',function(){var e=document.activeElement;if(e&&e.click){e.click();}}]);
   for(var b in handlers){call('setAssign',[b,b==='B'?'Back':'',handlers[b]]);}
  }
  rep(out);

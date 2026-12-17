@@ -1033,7 +1033,7 @@ function unlock(i){
 var SEARCHQ='', SEARCHCAT='all', SEARCHPRICE='any';
 var PRICES={any:'Any',free:'Free',points:'Points'};
 function search(){
- app.innerHTML='<div class="srow"><input class="search" id="q" placeholder="Enter keyword" autocomplete="off"><button class="act" id="go" type="button">Search</button></div>'+
+ app.innerHTML='<div class="srow"><input class="search" id="q" type="text" placeholder="Enter keyword" autocomplete="off"><button class="act" id="go" type="button">Search</button></div>'+
   '<div class="fl"><button class="sort" id="fcat" type="button"><b>Category</b> <span id="fcatv"></span></button><button class="sort" id="fpts" type="button"><b>Price</b> <span id="fptsv"></span></button></div><div id="res"></div>';
  var q=$('q'); q.value=SEARCHQ;
  function lab(){var c=CATS.filter(function(x){return x.key===SEARCHCAT;})[0];$('fcatv').textContent=c?c.label:'All';}
@@ -1049,10 +1049,8 @@ function search(){
  q.addEventListener('input',run);q.addEventListener('change',run);$('go').addEventListener('click',run);
  $('fpts').addEventListener('click',function(){var k=Object.keys(PRICES);SEARCHPRICE=k[(k.indexOf(SEARCHPRICE)+1)%k.length];plab();run();$('fpts').focus();});
  $('fcat').addEventListener('click',function(){var k=CATS.map(function(c){return c.key;});SEARCHCAT=k[(k.indexOf(SEARCHCAT)+1)%k.length];lab();run();$('fcat').focus();});
- // The console opens its keyboard when the player focuses the box, not when a script does, so
- // the box is not focused for them; A on it re-focuses inside the key press, which does.
- function kb(){q.blur();setTimeout(function(){q.focus();q.click();},0);}
- q.addEventListener('keydown',function(e){if(e.key==='Enter'||e.keyCode===13){e.preventDefault();kb();}});
+ // Leave A and Enter to the console browser's native input activation so swkbd opens when
+ // the player selects the search box (do not preventDefault or blur/refocus on a timer).
  if(SEARCHQ){run();}
 }
 // Home: the carousel, then rows of tiles (the console eShop's Discover page).

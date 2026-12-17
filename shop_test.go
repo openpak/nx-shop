@@ -388,3 +388,22 @@ func TestStorePageFaithfulLayout(t *testing.T) {
 		t.Error("the Home entry is still called Highlights")
 	}
 }
+
+// Switch hardware swkbd regression: overriding A via nx.footer.setAssign intercepts the
+// browser's native input activation, and a keydown Enter handler that calls preventDefault
+// + blur/setTimeout refocus blocks the on-screen keyboard from opening on #q.
+func TestStorePagePreservesNativeSearchKeyboard(t *testing.T) {
+	p := storePage()
+	if !strings.Contains(p, `<input class="search" id="q" type="text"`) {
+		t.Error("search input missing explicit type=\"text\"")
+	}
+	if strings.Contains(p, `call('setAssign',['A'`) {
+		t.Error("footerJS still overrides A with nx.footer.setAssign, which blocks native swkbd activation")
+	}
+	if !strings.Contains(p, `call('setDefaultAssign',['A'])`) {
+		t.Error("footerJS does not preserve/restore native default A assignment via setDefaultAssign")
+	}
+	if strings.Contains(p, `function kb()`) || strings.Contains(p, `q.blur()`) {
+		t.Error("search() still contains the blur/setTimeout keyboard workaround")
+	}
+}

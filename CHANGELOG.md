@@ -1,5 +1,9 @@
 # Changelog -- nx-shop
 
+## v0.5.8 — 2026-12-17
+
+- Preserve native A-button handling in `window.nx.footer` (`setDefaultAssign('A')` instead of overriding `A` with `setAssign`) and remove the Search input's `Enter` `preventDefault()` / `blur()`+`setTimeout` workaround so selecting Search on Switch hardware opens the on-screen keyboard (`swkbd`).
+
 ## v0.5.7 — 2026-12-16
 
 - Return an empty consumables array when a Switch game such as Fall Guys asks for paid product groups. Keep the existing device and account checks.
