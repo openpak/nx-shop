@@ -31,13 +31,13 @@ func hostReq(s *server, host, method, path, token, body string) *httptest.Respon
 
 const savannaHost = "hac.lp1.savanna.srv.nintendo.net"
 
-// Every scene path systemWeb builds renders the storefront, whatever query the applet
-// adds; the page API and icons answer on savanna too, so the page works on either host.
+// Every scene path systemWeb builds answers 200 with a working exit path: storefront
+// scenes load the OpenPak storefront, while Nintendo DLC/ticket scenes render the
+// dedicated unavailable notice. The page API and icons answer on savanna too.
 func TestSavannaServesEverySceneAndTheSharedAPI(t *testing.T) {
 	s := shopServerFor(t)
 	for _, path := range []string{
 		"/top", "/top?landing_page=sale&mode=full", "/detail/" + testTitleID + "?dst_app_id=x&news_id=1&edition=2",
-		"/detail/application_items/0100000000010000/dlc_items", "/catalog_tickets/123",
 		"/search/result/conditions?q=a", "/my?tab=owned", "/membership?pwl_reason=1&pwl_app_id=2",
 		"/redeem/input", "/shelf", "/",
 	} {
@@ -47,6 +47,18 @@ func TestSavannaServesEverySceneAndTheSharedAPI(t *testing.T) {
 		}
 		if !strings.Contains(rec.Body.String(), "eshop://success") {
 			t.Errorf("savanna %s: no way to close the shop", path)
+		}
+	}
+	for _, path := range []string{
+		"/detail/application_items/0100000000010000/dlc_items", "/catalog_tickets/123",
+	} {
+		rec := hostReq(s, savannaHost, "GET", path, "", "")
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, "DLC purchases are not supported") || !strings.Contains(body, "Return to game") {
+			t.Errorf("savanna %s = %d, want the DLC unavailable notice", path, rec.Code)
+		}
+		if !strings.Contains(body, "eshop://success") || !strings.Contains(body, "endApplet") {
+			t.Errorf("savanna %s: unavailable notice lacks exit path", path)
 		}
 	}
 	if rec := hostReq(s, savannaHost, "GET", "/ashigaru/api/v1/catalog", "", ""); rec.Code != 200 {

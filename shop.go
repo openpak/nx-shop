@@ -58,6 +58,11 @@ func (s *server) shopHandler(w http.ResponseWriter, r *http.Request, body []byte
 	p := r.URL.Path
 	switch {
 	case p == "/ashigaru" || p == "/ashigaru/":
+		if reason := s.inGameUnavailableReason(r); reason != "" {
+			log.Printf("[shop] bugyo unsupported in-game/DLC scene %s query=%q reason=%s ua=%q", p, r.URL.RawQuery, reason, r.UserAgent())
+			s.shopUnavailablePage(w, r, reason)
+			return
+		}
 		s.shopEntryPage(w, r)
 	case p == "/ashigaru/diag":
 		s.shopDiagPage(w, r)
@@ -94,11 +99,100 @@ func (s *server) savanna(w http.ResponseWriter, r *http.Request, body []byte) {
 		if s.shop == nil {
 			s.shop = newShopState("")
 		}
+		if reason := s.inGameUnavailableReason(r); reason != "" {
+			log.Printf("[shop] savanna unsupported in-game/DLC scene %s query=%q reason=%s", p, r.URL.RawQuery, reason)
+			s.shopUnavailablePage(w, r, reason)
+			return
+		}
 		s.shopEntryPage(w, r)
 		return
 	}
 	dump(r, body, "!! SHOP unhandled savanna path")
 	http.NotFound(w, r)
+}
+
+// isSystemOrZeroTitleID reports whether id is empty, all zeroes, or a Switch system
+// title/applet id (0100000000000000..010000000000ffff, e.g. qlaunch 0100000000001000).
+func isSystemOrZeroTitleID(id string) bool {
+	id = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "0x")
+	if id == "" || strings.Trim(id, "0") == "" {
+		return true
+	}
+	return len(id) == 16 && strings.HasPrefix(id, "010000000000")
+}
+
+// inGameUnavailableReason returns a non-empty reason key when a shop request is an
+// in-game / Nintendo eShop DLC, add-on, ticket, subscription, or unlisted-title request
+// rather than a normal OpenPak storefront visit. Those requests show a dedicated notice
+// explaining that OpenPak does not support DLC or commercial purchases, with a button
+// that cleanly exits the shop applet back to the game.
+func (s *server) inGameUnavailableReason(r *http.Request) string {
+	p := strings.TrimSuffix(r.URL.Path, "/")
+	q := r.URL.Query()
+
+	// Dedicated Nintendo add-on / DLC / consumable / subscription / catalog-ticket paths.
+	if strings.HasPrefix(p, "/detail/application_items/") {
+		return "application_items"
+	}
+	if strings.HasPrefix(p, "/catalog_tickets/") {
+		return "catalog_tickets"
+	}
+
+	// Legacy bugyo /ashigaru/ scene query parameters for DLC / consumables / subscriptions / tickets.
+	scene := strings.ToLower(strings.TrimSpace(q.Get("scene")))
+	switch scene {
+	case "add_on_content_list", "dlc_items", "dlc", "add_on_content",
+		"consumable_service_item_list", "consumable_item_groups",
+		"subscription_list", "manage_subscriptions",
+		"ticket_item_groups", "catalog_ticket", "catalog_tickets":
+		return "scene:" + scene
+	}
+
+	// Membership and redeem-code scenes keep their own specific messages in the storefront.
+	if p == "/membership" || p == "/redeem/input" {
+		return ""
+	}
+
+	// Direct product detail path (/detail/<id>): serve the storefront only if the
+	// requested ID is an OpenPak catalog title; retail game IDs and Nintendo NSUIDs
+	// (such as DLC packs) get the unavailable notice instead of falling back to Home.
+	if rest, ok := strings.CutPrefix(p, "/detail/"); ok && rest != "" {
+		id := strings.TrimSpace(strings.SplitN(rest, "/", 2)[0])
+		if id != "" && s.shop != nil && s.shop.listed(id) != nil {
+			return ""
+		}
+		return "unlisted_detail"
+	}
+
+	// Nintendo NSUID target (e.g. ?dst_nsuid=70050000003941): OpenPak never distributes
+	// commercial games or DLC identified by Nintendo NSUIDs.
+	if strings.TrimSpace(q.Get("dst_nsuid")) != "" || strings.TrimSpace(q.Get("nsuid")) != "" {
+		return "dst_nsuid"
+	}
+
+	// Explicit destination application ID: open the storefront only if it is in OpenPak's
+	// catalog; otherwise it targets a commercial game or DLC.
+	for _, key := range []string{"dst_app_id", "app_id", "application_id"} {
+		if id := strings.TrimSpace(q.Get(key)); id != "" {
+			if s.shop != nil && s.shop.listed(id) != nil {
+				return ""
+			}
+			return "unlisted_" + key
+		}
+	}
+
+	// In-game overlay launch indicators: mode=mini (used when a running game opens the
+	// eShop overlay) or src_app_id naming a non-system, non-catalog title (a retail game).
+	if strings.EqualFold(strings.TrimSpace(q.Get("mode")), "mini") {
+		return "mode_mini"
+	}
+	if src := strings.TrimSpace(q.Get("src_app_id")); src != "" && !isSystemOrZeroTitleID(src) {
+		if s.shop == nil || s.shop.listed(src) == nil {
+			return "src_app_id"
+		}
+	}
+
+	return ""
 }
 
 // savannaScene reports whether p is one of the scene paths systemWeb builds from a shop
@@ -445,6 +539,11 @@ func (s *server) shopEntryPage(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, storePage())
 }
 
+func (s *server) shopUnavailablePage(w http.ResponseWriter, r *http.Request, reason string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	fmt.Fprint(w, unavailablePage(reason))
+}
+
 func (s *server) shopDiagPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, shopPage("OpenPak Shop — Diagnostics", shopDiagJS))
@@ -502,7 +601,7 @@ function nxCall(name,args,cb){
  if(!f){if(cb){cb({absent:true,name:name});}return false;}
  function got(v){if(cb){cb({where:f.where,value:v});}}
  try{
-  var r=f.fn.apply(f.self,(args||[]).concat([got]));
+  var r=f.fn.apply(f.self,cb?(args||[]).concat([got]):(args||[]));
   if(r&&typeof(r.then)==='function'){r.then(got,function(e){got({error:String(e)});});}
   else if(r!==undefined){got(r);}
  }catch(e){got({error:String(e)});}
@@ -647,6 +746,62 @@ func storePage() string {
 		`</nav><section id="main"><div id="banner" class="banner"></div><div id="app"><p class="empty">Loading…</p></div></section>` +
 		`<script>` + shopBridgeJS + footerJS + shopCatsJS() + shopAppJS + `</script></body></html>`
 }
+
+// unavailablePage renders the dedicated console notice shown when a game opens the eShop
+// for DLC, add-ons, or commercial software that OpenPak does not distribute. It avoids
+// loading the storefront catalog and gives the player a focused Return to game button
+// (plus B-button support) that exits the shop applet cleanly back to the game.
+func unavailablePage(reason string) string {
+	return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">` +
+		`<meta name="viewport" content="width=1280,initial-scale=1,maximum-scale=1,user-scalable=no"><title>OpenPak Shop — Not Supported</title>` +
+		`<style>` + unavailableCSS + `</style></head><body>` +
+		`<header id="top"><div class="store"><img src="` + logoDataURI + `" alt="">OpenPak Shop</div></header>` +
+		`<main id="wrap"><section class="notice" role="status">` +
+		`<div class="badge-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg></div>` +
+		`<h1>DLC purchases are not supported</h1>` +
+		`<p class="lead">OpenPak does not support purchasing or downloading commercial games, DLC, or in-game Nintendo eShop add-ons.</p>` +
+		`<p class="sub">The OpenPak eShop only distributes free homebrew software and its updates, which you can open anytime from the HOME Menu.</p>` +
+		`<div class="acts"><button class="act" id="exit" type="button">Return to game</button></div>` +
+		`<p class="hint">Press B or select Return to game to leave the eShop.</p>` +
+		`</section></main><script>` + shopBridgeJS + footerJS +
+		`(function(){var b=document.getElementById('exit');if(b){b.addEventListener('click',closeShop);b.focus();}` +
+		`nxFooterSetup({B:closeShop},report);` +
+		`document.addEventListener('keydown',function(e){var k=e.key||e.keyCode;if(k==='Escape'||k==='Backspace'||k===27||k===8){e.preventDefault();closeShop();}});` +
+		`report({event:'page',path:location.pathname,query:location.search,bridge:typeof(window.nx)!=='undefined',unavailable:` + mustJSON(reason) + `});})();` +
+		`</script></body></html>`
+}
+
+const unavailableCSS = `
+:root{color-scheme:light dark;--paper:#f5f7f9;--paper-2:#e7ecf3;--raised:#ffffff;--ink:#142938;--ink-2:#334155;--muted:#506374;
+--line:#dce3ed;--line-2:#c2ccdb;--cursor:#007d79;--cursor-2:#53d3c4;
+--accent:#006e6a;--accent-weak:#e0f5f1;--accent-line:#a6dcd5;--on-accent:#fff;
+--shadow:0 1px 2px rgba(15,23,42,.05),0 10px 26px -10px rgba(15,23,42,.18)}
+@media (prefers-color-scheme:dark){:root{--paper:#0b1c29;--paper-2:#151c28;--raised:#142938;--ink:#f1f5f9;--ink-2:#cbd5e1;--muted:#8b9bb2;
+--line:#243044;--line-2:#33435d;--cursor:#53d3c4;--cursor-2:#92ebdc;
+--accent:#53d3c4;--accent-weak:#103635;--accent-line:#24635f;--on-accent:#0b1c29;
+--shadow:0 2px 4px rgba(0,0,0,.35),0 12px 28px -10px rgba(0,0,0,.65)}}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--paper);color:var(--ink);overflow:hidden;
+font:2.9vh/1.55 "Inter",ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+#top{position:fixed;left:0;right:0;top:0;height:9.4vh;display:flex;align-items:center;padding:0 2.4vw;border-bottom:1px solid var(--line);background:var(--paper)}
+.store{display:flex;align-items:center;gap:1.1vh;font-weight:750;letter-spacing:-.02em;font-size:3.1vh;color:var(--ink)}
+.store img{width:5.2vh;height:5.2vh}
+#wrap{position:fixed;left:0;right:0;top:9.4vh;bottom:0;display:flex;align-items:center;justify-content:center;padding:4vh 6vw}
+.notice{--ring-gap:var(--raised);width:100%;max-width:60vw;background:var(--raised);border:1px solid var(--line);border-radius:2.4vh;padding:5vh 4.4vw;box-shadow:var(--shadow)}
+.badge-ic{width:7.2vh;height:7.2vh;border-radius:2vh;display:inline-flex;align-items:center;justify-content:center;background:var(--accent-weak);border:1px solid var(--accent-line);color:var(--accent);margin-bottom:2.4vh}
+.badge-ic svg{width:4.2vh;height:4.2vh}
+h1{font-size:4.6vh;font-weight:750;letter-spacing:-.03em;line-height:1.15;margin:0 0 2vh;color:var(--ink)}
+.lead{font-size:2.9vh;line-height:1.5;color:var(--ink-2);margin:0 0 1.6vh}
+.sub{font-size:2.5vh;line-height:1.5;color:var(--muted);margin:0 0 3.6vh}
+.acts{display:flex;align-items:center;gap:1.4vw}
+.act{display:inline-flex;align-items:center;justify-content:center;min-height:9.4vh;padding:0 3.2vw;border-radius:1.4vh;font:inherit;font-weight:650;font-size:3.1vh;
+color:var(--on-accent);border:1px solid var(--accent);background:var(--accent);cursor:pointer;touch-action:manipulation}
+.act:hover,.act:focus{outline:none;box-shadow:0 0 0 3px var(--ring-gap,var(--paper)),0 0 0 7px var(--cursor)}
+@keyframes breathe{50%{box-shadow:0 0 0 3px var(--ring-gap,var(--paper)),0 0 0 7px var(--cursor-2)}}
+@media (prefers-reduced-motion:no-preference){.act:hover,.act:focus{animation:breathe 1.6s ease-in-out infinite}}
+.act:active{opacity:.9}
+.hint{font-size:2.2vh;color:var(--muted);margin:2.2vh 0 0}
+`
 
 // storeCSS is built for two hands at once: a D-pad that moves focus between neighbours, and a
 // thumb on the handheld's screen. So every target is at least 8vh (about 58px of the 720), the
@@ -804,7 +959,7 @@ const shopAppJS = `
 function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];});}
 function $(id){return document.getElementById(id);}
 var app=$('app'), banner=$('banner');
-var token=null, lang=(navigator.language||'en-US'), catalog=null, view=null, back=null;
+var token=null, lang=(navigator.language||'en-US'), catalog=null, view=null, back=null, blocked=false;
 function show(m){banner.style.display='block';banner.textContent=m;}
 function hide(){banner.style.display='none';}
 function api(path,opts){opts=opts||{};opts.headers=opts.headers||{};if(token)opts.headers['Authorization']='Bearer '+token;
@@ -939,6 +1094,7 @@ function grid(ts,title,empty,def,v){
  for(var i=0;i<c.length;i++){c[i].addEventListener('click',function(){var k=this.getAttribute('data-view');section(k,false);var f=app.querySelector('.chip[data-view="'+k+'"]');if(f){f.focus();}});}
 }
 function section(v,focusFirst){
+ if(blocked){return;}
  if(!view||view.v!==v){sortBy=null;}
  view=function(){section(v,false);}; view.v=v; back=null; select(v); hide(); chrome();
  if(v==='nso'){return info('Nintendo Switch Online','Memberships are not sold on OpenPak: online play and every other Nintendo Switch Online feature are already included with your OpenPak account.');}
@@ -946,6 +1102,7 @@ function section(v,focusFirst){
  if(v==='search'){return search();}
  if(v==='items'){return itemsView();}
  load().then(function(ts){
+  if(blocked){return;}
   ts=ts.slice();
   if(v==='owned'){
    if(!token){return info('Your Titles','Sign-in has not reached the shop yet, so it cannot tell which titles are yours.');}
@@ -1057,6 +1214,7 @@ function search(){
 var slide=0, slideTimer=null;
 function home(){
  Promise.all([load(),loadItems().catch(function(){return {enabled:false,items:[]};})]).then(function(r){
+  if(blocked){return;}
   var ts=r[0].slice(),d=r[1],its=d.enabled?d.items:[];
   ts.sort(sorts.updated[1]);
   var slides=[];
@@ -1083,13 +1241,24 @@ function home(){
 function info(h,body){
  app.innerHTML='<div class="head"><h1>'+esc(h)+'</h1></div><p class="msg">'+esc(body)+'</p>';
 }
-function detail(tid){
+function showUnavailable(){
+ blocked=true; view=null; back=null; hide(); chrome();
+ if(slideTimer){clearInterval(slideTimer);slideTimer=null;}
+ var side=$('side'); if(side){side.hidden=true;}
+ var main=$('main'); if(main){main.style.left='0';}
+ app.innerHTML='<div class="head"><h1>DLC purchases are not supported</h1></div>'+
+  '<p class="msg">OpenPak does not support purchasing or downloading commercial games, DLC, or in-game Nintendo eShop add-ons. The OpenPak eShop only distributes free homebrew software and its updates.</p>'+
+  '<div class="acts" style="margin-top:3vh"><button class="act" id="exit" type="button">Return to game</button></div>';
+ var b=$('exit'); if(b){b.addEventListener('click',closeShop);b.focus();}
+}
+function detail(tid,direct){
  var from=view; hide();
- view=function(){detail(tid);}; back=function(){from();}; chrome();
+ view=function(){detail(tid,direct);}; back=function(){from();}; chrome();
  app.innerHTML='<p class="empty">Loading…</p>';
  api('/catalog/'+encodeURIComponent(tid)+'?lang='+encodeURIComponent(lang)).then(function(r){
+  if(blocked){return;}
   var t=r.body;
-  if(r.status!==200||!t){show('This title is not in the OpenPak shop.');return section('highlights',true);}
+  if(r.status!==200||!t){if(direct){return showUnavailable();}show('This title is not in the OpenPak shop.');return section('highlights',true);}
   var own=t.ownership, act='';
   if(own==='owned'){act='<button class="act" id="dl">'+'Download'+'</button>';}
   else if(own==='revoked'){act='<p class="msg">This title is no longer licensed on this account.</p>';}
@@ -1178,22 +1347,52 @@ for(var i=0;i<navs.length;i++){navs[i].addEventListener('click',function(){secti
 // The scene systemWeb opened, from the savanna path (bugyo's /ashigaru/ lands on the top).
 // OpenPak's shop carries homebrew and its updates only: add-on content, tickets,
 // subscriptions, memberships and codes are Nintendo's commerce, and their scenes say so.
+function isSysID(id){
+ id=String(id||'').trim().toLowerCase().replace(/^0x/,'');
+ return !id||/^0+$/.test(id)||(id.length===16&&id.indexOf('010000000000')===0);
+}
+function parseParams(v){
+ if(!v){return null;}
+ if(typeof(v)==='object'){return v;}
+ if(typeof(v)!=='string'){return null;}
+ var o={},s=v.replace(/^\?/,'').split('&');
+ for(var i=0;i<s.length;i++){if(!s[i])continue;var kv=s[i].split('=');o[decodeURIComponent(kv[0])]=decodeURIComponent((kv[1]||'').replace(/\+/g,' '));}
+ return o;
+}
+function checkExtraParams(){
+ if(!bridge.present){return;}
+ nxCall('getAdditionalQueryParameters',[],function(r){
+  if(blocked||!r||r.absent||!r.value||r.value.error){return;}
+  var o=parseParams(r.value.query||r.value);
+  if(!o||!Object.keys(o).length){return;}
+  report({event:'additional_query',value:brief(r.value)});
+  var sc=String(o.scene||'').toLowerCase();
+  if(/^(add_on_content|dlc|consumable|subscription|manage_subscriptions|ticket_item_groups|catalog_ticket)/.test(sc)||
+     String(o.mode||'').toLowerCase()==='mini'||o.dst_nsuid||o.nsuid){
+   showUnavailable();return;
+  }
+  var dst=o.dst_app_id||o.app_id||o.application_id;
+  if(dst){select('highlights');view=function(){section('highlights',false);};detail(String(dst).toLowerCase(),true);return;}
+  if(o.src_app_id&&!isSysID(o.src_app_id)){showUnavailable();}
+ });
+}
 function route(){
  var p=location.pathname.replace(/\/$/,''), m;
- if(/^\/detail\/application_items\//.test(p)||/^\/catalog_tickets\//.test(p)){section('highlights');return info('Not available on OpenPak','This part of the Nintendo eShop is not available on OpenPak. The OpenPak shop carries free homebrew and its updates.');}
- if((m=p.match(/^\/detail\/([^\/]+)/))){section('highlights');return detail(decodeURIComponent(m[1]).toLowerCase());}
- if(Q.dst_app_id){section('highlights');return detail(Q.dst_app_id.toLowerCase());}
+ if(/^\/detail\/application_items\//.test(p)||/^\/catalog_tickets\//.test(p)||Q.dst_nsuid||Q.nsuid){return showUnavailable();}
+ if((m=p.match(/^\/detail\/([^\/]+)/))){select('highlights');view=function(){section('highlights',false);};return detail(decodeURIComponent(m[1]).toLowerCase(),true);}
+ if(Q.dst_app_id){select('highlights');view=function(){section('highlights',false);};return detail(Q.dst_app_id.toLowerCase(),true);}
  if(p==='/my'||p==='/shelf'){return section('owned',true);}
  if(p==='/membership'||Q.landing_page==='nso'){return section('nso');}
  if(p==='/redeem/input'){return section('redeem');}
  section('highlights');
  var h=document.querySelector('.nav');if(h){h.focus();}
+ checkExtraParams();
 }
 
 if(!bridge.present){show('This is the console shop opened in a plain browser: browsing works, getting titles does not.');}
 report({event:'page',path:location.pathname,query:location.search,bridge:bridge.present});
 route();
 loadItems().catch(function(){});
-identify(function(){catalog=null;items=null;loadItems().catch(function(){});avatar();report({event:'identified'});if(view){view();}});
+identify(function(){catalog=null;items=null;loadItems().catch(function(){});avatar();report({event:'identified'});if(!blocked&&view){view();}});
 })();
 `

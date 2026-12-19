@@ -407,3 +407,105 @@ func TestStorePagePreservesNativeSearchKeyboard(t *testing.T) {
 		t.Error("search() still contains the blur/setTimeout keyboard workaround")
 	}
 }
+
+// In-game Nintendo eShop launches for DLC or commercial titles (e.g. Splatoon 2, Super
+// Smash Bros. Ultimate) must render the dedicated unsupported-DLC notice with a clean
+// exit back to the game, never fall through to the OpenPak eShop main page.
+func TestInGameAndDLCScenesShowUnavailableNoticeWithExit(t *testing.T) {
+	s := shopServerFor(t)
+
+	unsupportedSavanna := []string{
+		"/detail/application_items/0100f8f0000a2000/dlc_items",
+		"/detail/application_items/01006a800016e000/dlc_items?mode=mini",
+		"/detail/application_items/01006a800016e000/consumable_item_groups",
+		"/detail/application_items/01006a800016e000/ticket_item_groups",
+		"/detail/application_items/01006a800016e000/manage_subscriptions",
+		"/catalog_tickets/70010000000025",
+		"/detail/70050000003941",
+		"/detail/01006a800016e000",
+		"/top?dst_nsuid=70050000003941",
+		"/top?dst_app_id=01006a800016e000",
+		"/top?mode=mini",
+		"/top?src_app_id=01006a800016e000",
+		"/?src_app_id=0100f8f0000a2000",
+	}
+	for _, path := range unsupportedSavanna {
+		rec := hostReq(s, savannaHost, "GET", path, "", "")
+		body := rec.Body.String()
+		if rec.Code != 200 {
+			t.Errorf("savanna %s = %d, want 200", path, rec.Code)
+		}
+		for _, want := range []string{
+			"DLC purchases are not supported",
+			`id="exit"`,
+			"Return to game",
+			"closeShop",
+			"endApplet",
+			"eshop://success",
+			"nxFooterSetup({B:closeShop}",
+			`call('setDefaultAssign',['A'])`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("savanna %s missing %q", path, want)
+			}
+		}
+		if strings.Contains(body, `id="side"`) || strings.Contains(body, `function home()`) {
+			t.Errorf("savanna %s rendered the main storefront instead of the unavailable notice", path)
+		}
+	}
+
+	unsupportedBugyo := []string{
+		"/ashigaru/?scene=add_on_content_list&app_id=01006a800016e000",
+		"/ashigaru/?scene=consumable_service_item_list",
+		"/ashigaru/?mode=mini",
+		"/ashigaru/?dst_nsuid=70050000003941",
+		"/ashigaru/?src_app_id=0100f8f0000a2000",
+	}
+	for _, path := range unsupportedBugyo {
+		rec := shopReq(s, "GET", path, "", "")
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, "DLC purchases are not supported") || !strings.Contains(body, `id="exit"`) {
+			t.Errorf("bugyo %s = %d, want DLC unavailable notice", path, rec.Code)
+		}
+	}
+
+	// Normal HOME Menu / catalog launches still load the OpenPak storefront.
+	storefrontSavanna := []string{
+		"/top",
+		"/top?mode=full",
+		"/top?src_app_id=0100000000001000",
+		"/top?src_app_id=0000000000000000",
+		"/detail/" + testTitleID,
+		"/top?dst_app_id=" + testTitleID,
+		"/membership?pwl_reason=1&pwl_app_id=01006a800016e000",
+		"/redeem/input",
+		"/my?tab=owned",
+		"/shelf",
+	}
+	for _, path := range storefrontSavanna {
+		rec := hostReq(s, savannaHost, "GET", path, "", "")
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, `id="side"`) || !strings.Contains(body, "requestNaIdToken") {
+			t.Errorf("savanna %s = %d, want the OpenPak storefront", path, rec.Code)
+		}
+	}
+	if rec := shopReq(s, "GET", "/ashigaru/", "", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), `id="side"`) {
+		t.Errorf("bugyo /ashigaru/ did not load the storefront: %d", rec.Code)
+	}
+}
+
+// Regression check: storePage's client-side route() must not race section('highlights')
+// against detail() or unavailable views, and nxCall must invoke zero-arg functions like
+// endApplet without appending a spurious callback when cb is null.
+func TestStorePageRoutingNoHighlightsRaceAndCleanEndApplet(t *testing.T) {
+	p := storePage()
+	if strings.Contains(p, `section('highlights');return info(`) {
+		t.Error("route() still calls section('highlights') before info(), causing an async overwrite")
+	}
+	if strings.Contains(p, `section('highlights');return detail(`) {
+		t.Error("route() still calls section('highlights') before detail(), causing an async overwrite")
+	}
+	if !strings.Contains(p, `cb?(args||[]).concat([got]):(args||[])`) {
+		t.Error("nxCall still appends a callback argument when cb is null")
+	}
+}

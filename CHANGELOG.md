@@ -1,5 +1,9 @@
 # Changelog -- nx-shop
 
+## v0.5.9 — 2026-12-19
+
+- Serve a dedicated unsupported-DLC notice page (instead of falling back to the OpenPak eShop main page) when a Switch game opens the eShop for DLC, add-on content, catalog tickets, retail product details, `mode=mini`, or non-system `src_app_id` launches. Includes a focused **Return to game** button and `B` footer/key binding that exit the shop applet cleanly (`endApplet` with `eshop://success` fallback). Also fixes client-side `route()` races where `section('highlights')` asynchronously overwrote detail/unavailable views and avoids passing a dummy callback to zero-argument `nxCall('endApplet', [], null)`.
+
 ## v0.5.8 — 2026-12-17
 
 - Preserve native A-button handling in `window.nx.footer` (`setDefaultAssign('A')` instead of overriding `A` with `setAssign`) and remove the Search input's `Enter` `preventDefault()` / `blur()`+`setTimeout` workaround so selecting Search on Switch hardware opens the on-screen keyboard (`swkbd`).

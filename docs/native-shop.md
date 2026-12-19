@@ -172,8 +172,13 @@ NIM and ns for the update path. Nothing here is hardware-confirmed.
 **Scope.** The store carries homebrew and the updates for it. Store titles have no rights
 ID, so installs do not go through elicenses or etickets; the dragons/tigers answers stay
 defensive (tigers eticket publish is still a recorded 501) and no ticket is ever issued.
-Nintendo-only scenes (add-on content, tickets, subscriptions, memberships, codes) render
-"not available on OpenPak". **Install trust stays an open decision:** a no-rights-ID
+Nintendo-only scenes (add-on content, tickets, subscriptions, retail product details,
+and in-game `mode=mini` / non-system `src_app_id` launches) serve a dedicated
+unsupported-DLC notice page (`unavailablePage` in `shop.go`) with a focused **Return to
+game** button and `B`-button handler that exit the shop applet cleanly (`endApplet` with
+`eshop://success` fallback) instead of loading the storefront catalog; memberships and
+redeem-code scenes render their own notices in the storefront. **Install trust stays an
+open decision:** a no-rights-ID
 title still needs the console's NCA/ACID signature checks relaxed, which is a console-side
 change this adapter neither makes nor assumes.
 
