@@ -273,6 +273,94 @@ func TestPushmoPListsTheTasksOfThePenneRegistrationsAccount(t *testing.T) {
 	}
 }
 
+// Regression (openpak/prds#636): on a multi-profile console or shared Penne registration,
+// an older open task for the same title on an earlier account must never shadow a newer
+// download request from a later account — otherwise pushmo returns 304 and NIM never starts
+// the install.
+func TestPushmoMultiAccountPicksNewestTaskPerTitle(t *testing.T) {
+	s := shopServerFor(t)
+	const na2 = "2233445566778899"
+	u1 := testCore(s).userByPID(7)
+	testCore(s).setNaID(u1.ID, testNAID)
+	testCore(s).addUser("fedcba9876543210", 8, "tester2")
+	u2 := testCore(s).userByPID(8)
+	testCore(s).rememberNA(na2, u2.ID)
+	testCore(s).setNaID(u2.ID, na2)
+
+	tok1 := naIDTokenForNA(s, testNAID)
+	tok2 := naIDTokenForNA(s, na2)
+	shopReq(s, "POST", "/ashigaru/api/v1/catalog/"+testTitleID+"/acquire", tok1, "")
+	shopReq(s, "POST", "/ashigaru/api/v1/catalog/"+testTitleID+"/acquire", tok2, "")
+
+	r1 := shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok1, `{"title_id":"`+testTitleID+`"}`)
+	if r1.Code != 200 {
+		t.Fatalf("task1 = %d: %s", r1.Code, r1.Body.String())
+	}
+	id1 := decodeBody(t, r1)["id"].(string)
+	// Age u1's task so u2's task is clearly newer.
+	s.shop.mu.Lock()
+	for _, tk := range s.shop.Tasks {
+		if tk.ID == id1 {
+			tk.CreatedAt -= 3600
+			tk.UpdatedAt -= 3600
+		}
+	}
+	s.shop.mu.Unlock()
+
+	penneID := testPenne(s).register(u1.ID)
+	testPenne(s).mu.Lock()
+	testPenne(s).regs[penneID].Users = []string{u2.ID}
+	testPenne(s).mu.Unlock()
+
+	const host = "pushmo.hac.lp1.eshop.nintendo.net"
+	rec1 := hostReq(s, host, "GET", "/pushmo/p/"+penneID+".json", "", "")
+	if rec1.Code != 200 || !strings.Contains(rec1.Body.String(), taskUUID(id1)) {
+		t.Fatalf("pushmo before u2 = %d %s", rec1.Code, rec1.Body.String())
+	}
+	etag1 := rec1.Header().Get("ETag")
+
+	// Now u2 (later in the Penne registration's account list) downloads the same title.
+	r2 := shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok2, `{"title_id":"`+testTitleID+`"}`)
+	if r2.Code != 200 {
+		t.Fatalf("task2 = %d: %s", r2.Code, r2.Body.String())
+	}
+	id2 := decodeBody(t, r2)["id"].(string)
+
+	req := httptest.NewRequest("GET", "https://"+host+"/pushmo/p/"+penneID+".json", nil)
+	req.Host = host
+	req.Header.Set("User-Agent", consoleUA())
+	req.Header.Set("If-None-Match", etag1)
+	rec2 := httptest.NewRecorder()
+	s.ServeHTTP(rec2, req)
+	if rec2.Code != 200 {
+		t.Fatalf("expected 200 after newer task on second account, got %d (ETag stuck on stale task)", rec2.Code)
+	}
+	if !strings.Contains(rec2.Body.String(), taskUUID(id2)) || strings.Contains(rec2.Body.String(), taskUUID(id1)) {
+		t.Fatalf("pushmo should return u2's newer task %s, not u1's older %s; got %s", taskUUID(id2), taskUUID(id1), rec2.Body.String())
+	}
+	if rec2.Header().Get("ETag") == etag1 {
+		t.Fatalf("expected new ETag after newer task on second account, still %s", etag1)
+	}
+
+	// Same-second tie-break: a later-appended task on u1 with identical CreatedAt/UpdatedAt still wins.
+	s.shop.mu.Lock()
+	var ts int64
+	for _, tk := range s.shop.Tasks {
+		if tk.ID == id2 {
+			ts = tk.CreatedAt
+		}
+	}
+	id3 := "33333333333333333333333333333333"
+	s.shop.Tasks = append(s.shop.Tasks, &ShopTask{
+		ID: id3, AccountID: testNAID, TitleID: testTitleID, State: "queued", CreatedAt: ts, UpdatedAt: ts,
+	})
+	s.shop.mu.Unlock()
+	rec3 := hostReq(s, host, "GET", "/pushmo/p/"+penneID+".json", "", "")
+	if rec3.Code != 200 || !strings.Contains(rec3.Body.String(), taskUUID(id3)) {
+		t.Fatalf("same-second later task did not win: %d %s", rec3.Code, rec3.Body.String())
+	}
+}
+
 // An update's content is served under its application's token.
 func TestAtumServesPatchContentUnderTheApplicationToken(t *testing.T) {
 	s := shopServerFor(t)

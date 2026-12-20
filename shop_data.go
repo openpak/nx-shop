@@ -609,6 +609,52 @@ func (s *shopState) tasksFor(accountID string) []*ShopTask {
 	return out
 }
 
+// openTasksFor returns every open (queued/downloading/paused) task across accounts,
+// ordered newest-first across all accounts (CreatedAt DESC, UpdatedAt DESC, append order DESC).
+// Sorting across all accounts before per-title deduplication ensures a newer download request
+// from one profile on a console is never shadowed by an older open task from another profile.
+func (s *shopState) openTasksFor(accounts []string) []*ShopTask {
+	if len(accounts) == 0 {
+		return nil
+	}
+	want := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		want[a] = true
+	}
+	type indexedTask struct {
+		task *ShopTask
+		idx  int
+	}
+	s.mu.Lock()
+	var items []indexedTask
+	for i, t := range s.Tasks {
+		if !want[t.AccountID] {
+			continue
+		}
+		if t.State != "queued" && t.State != "downloading" && t.State != "paused" {
+			continue
+		}
+		cp := *t
+		items = append(items, indexedTask{task: &cp, idx: i})
+	}
+	s.mu.Unlock()
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i].task, items[j].task
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt > b.CreatedAt
+		}
+		if a.UpdatedAt != b.UpdatedAt {
+			return a.UpdatedAt > b.UpdatedAt
+		}
+		return items[i].idx > items[j].idx
+	})
+	out := make([]*ShopTask, len(items))
+	for i, it := range items {
+		out[i] = it.task
+	}
+	return out
+}
+
 // contentFile resolves a content id to the bytes' location on this server. Hash
 // verification is the caller's job (it knows whether to stream or seek).
 func (s *shopState) contentFile(titleID, contentID string) (path string, c ShopContent, err error) {

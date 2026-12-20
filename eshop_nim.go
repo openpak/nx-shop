@@ -283,33 +283,29 @@ func (s *server) pushmoAccounts(id string, r *http.Request) []string {
 }
 
 // pushmoTasks renders the open download tasks of the accounts in the download-task-list
-// shape: one task per title, listing the application and, when published, its patch.
+// shape: one task per title (the newest open task across all accounts on the console),
+// listing the application and, when published, its patch.
 func (s *server) pushmoTasks(accounts []string) []map[string]any {
 	out := []map[string]any{}
 	seen := map[string]bool{}
-	for _, account := range accounts {
-		for _, task := range s.shop.tasksFor(account) {
-			if task.State != "queued" && task.State != "downloading" && task.State != "paused" {
-				continue
-			}
-			if seen[task.TitleID] {
-				continue
-			}
-			t, _ := s.shop.meta(task.TitleID)
-			if t == nil {
-				continue
-			}
-			seen[task.TitleID] = true
-			s.shop.mu.Lock()
-			titles := []map[string]any{{"id": t.TitleID, "version": t.applicationVersion(), "type": "Application"}}
-			if t.Patch != nil {
-				titles = append(titles, map[string]any{"id": patchIDFor(t.TitleID), "version": t.Patch.Version, "type": "Patch"})
-			}
-			s.shop.mu.Unlock()
-			out = append(out, map[string]any{
-				"id": taskUUID(task.ID), "owner_application": t.TitleID, "titles": titles,
-			})
+	for _, task := range s.shop.openTasksFor(accounts) {
+		if seen[task.TitleID] {
+			continue
 		}
+		t, _ := s.shop.meta(task.TitleID)
+		if t == nil {
+			continue
+		}
+		seen[task.TitleID] = true
+		s.shop.mu.Lock()
+		titles := []map[string]any{{"id": t.TitleID, "version": t.applicationVersion(), "type": "Application"}}
+		if t.Patch != nil {
+			titles = append(titles, map[string]any{"id": patchIDFor(t.TitleID), "version": t.Patch.Version, "type": "Patch"})
+		}
+		s.shop.mu.Unlock()
+		out = append(out, map[string]any{
+			"id": taskUUID(task.ID), "owner_application": t.TitleID, "titles": titles,
+		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i]["id"].(string) < out[j]["id"].(string) })
 	return out

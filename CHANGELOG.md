@@ -1,5 +1,9 @@
 # Changelog -- nx-shop
 
+## v0.5.11 — 2026-12-20
+
+- Fix multi-account `pushmo` task shadowing (openpak/prds#636): collect and sort open download tasks newest-first (`CreatedAt DESC`, `UpdatedAt DESC`, insertion order `DESC`) across all accounts on a console/Penne registration before deduplicating by title ID, so a newer download request from one account is never shadowed by an older open task from an earlier account (which previously caused `pushmo` to return `304 Not Modified` and NIM to silently skip starting the install).
+
 ## v0.5.10 — 2026-12-20
 
 - Fix Switch eShop WebProcess OOM/crash when opening **Game Items** with large Rewards catalogs (8,350+ items across 10 games): add server-side `game`, `q`, `has_art`, `offset`, and `limit` filtering/pagination plus `games` summary metadata to `GET /ashigaru/api/v1/game-items`, and update the storefront to render Game Items with game filter chips and fixed 25-item pages (5×5 grid).
