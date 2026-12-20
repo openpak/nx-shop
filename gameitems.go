@@ -13,10 +13,84 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
+
+const maxGameItemsLimit = 200
+
+type gameMetaEntry struct {
+	Name    string
+	TitleID string
+}
+
+// gameMeta maps hosted Rewards game slugs to their display names and Switch title IDs
+// (the website draws the same title icons via /titles/icon/<id>).
+var gameMeta = map[string]gameMetaEntry{
+	"among-us":                     {Name: "Among Us", TitleID: "0100B0C013912000"},
+	"astroneer":                    {Name: "ASTRONEER", TitleID: "0100E63013E60000"},
+	"crash-team-racing":            {Name: "Crash Team Racing Nitro-Fueled", TitleID: "0100F9F00C696000"},
+	"dst":                          {Name: "Don't Starve Together", TitleID: "010090100E334000"},
+	"fall-guys":                    {Name: "Fall Guys", TitleID: "0100C3C015738000"},
+	"hello-kitty-island-adventure": {Name: "Hello Kitty Island Adventure", TitleID: "010027901C89C000"},
+	"minecraft":                    {Name: "Minecraft", TitleID: "0100D71004694000"},
+	"splatoon-2":                   {Name: "Splatoon 2", TitleID: "0100F8F0000A2000"},
+	"splatoon-3":                   {Name: "Splatoon 3", TitleID: "0100C2500FC20000"},
+	"stumble-guys":                 {Name: "Stumble Guys", TitleID: "0100A9E01AE9A000"},
+	"super-animal-royale":          {Name: "Super Animal Royale", TitleID: "0100DB3011E8C000"},
+}
+
+func gameDisplayName(slug string) string {
+	if m, ok := gameMeta[slug]; ok && m.Name != "" {
+		return m.Name
+	}
+	parts := strings.FieldsFunc(slug, func(r rune) bool { return r == '-' || r == '_' })
+	for i, p := range parts {
+		if p != "" {
+			parts[i] = strings.ToUpper(p[:1]) + p[1:]
+		}
+	}
+	if len(parts) == 0 {
+		return strings.ToUpper(slug)
+	}
+	return strings.Join(parts, " ")
+}
+
+func shopGamesJS() string {
+	names := make(map[string]string, len(gameMeta))
+	icons := make(map[string]bool, len(gameMeta))
+	for k, v := range gameMeta {
+		names[k] = v.Name
+		if v.TitleID != "" {
+			icons[k] = true
+		}
+	}
+	nb, _ := json.Marshal(names)
+	ib, _ := json.Marshal(icons)
+	return "var GAMES=" + string(nb) + ",GAMEICONS=" + string(ib) + ";\n"
+}
+
+type gameShopItem struct {
+	Item    string   `json:"item,omitempty"`
+	Art     bool     `json:"art,omitempty"`
+	Game    string   `json:"game"`
+	GameRef string   `json:"game_ref"`
+	Slot    string   `json:"slot,omitempty"`
+	Name    string   `json:"name"`
+	Price   int      `json:"price"`
+	Owned   bool     `json:"owned,omitempty"`
+	Locked  []string `json:"locked,omitempty"`
+}
+
+type gameShopSummary struct {
+	Game  string `json:"game"`
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+	Icon  bool   `json:"icon,omitempty"`
+}
 
 type shopCoreClient struct {
 	base, key string
@@ -50,12 +124,14 @@ func (c *shopCoreClient) do(r *http.Request, method, path string, body any) (int
 		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	return resp.StatusCode, b, err
 }
 
-// shopGameItems answers GET /ashigaru/api/v1/game-items: {enabled, balance, linked, items}. Not configured:
-// {enabled:false, items:[]}, so the page hides the section. An unlinked or signed-out player sees the items with 0 points.
+// shopGameItems answers GET /ashigaru/api/v1/game-items: {enabled, balance, linked, total, offset, games, items}.
+// Optional query parameters keep Switch WebApplet payloads small: game=<slug>, q=<search>, has_art=1,
+// offset=<n>, limit=<n> (capped at 200; omitted returns all items for backwards compatibility).
+// Not configured: {enabled:false, items:[]}, so the page hides the section.
 func (s *server) shopGameItems(w http.ResponseWriter, r *http.Request, baasUser string) {
 	if s.shopCore == nil {
 		writeJSON(w, 200, map[string]any{"enabled": false, "items": []any{}})
@@ -65,25 +141,102 @@ func (s *server) shopGameItems(w http.ResponseWriter, r *http.Request, baasUser 
 	if subject == "" {
 		subject = "-"
 	}
-	code, b, err := s.shopCore.do(r, "GET", "/v1/shop/switch/game-items?subject="+url.QueryEscape(subject), nil)
+	q := r.URL.Query()
+	gameFilter := strings.TrimSpace(q.Get("game"))
+	if gameFilter == "all" {
+		gameFilter = ""
+	}
+	search := strings.ToLower(strings.TrimSpace(q.Get("q")))
+	hasArt := q.Get("has_art") == "1" || strings.EqualFold(q.Get("has_art"), "true")
+	offset, _ := strconv.Atoi(q.Get("offset"))
+	if offset < 0 {
+		offset = 0
+	}
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	if limit < 0 {
+		limit = 0
+	}
+	if limit > maxGameItemsLimit {
+		limit = maxGameItemsLimit
+	}
+
+	corePath := "/v1/shop/switch/game-items?subject=" + url.QueryEscape(subject)
+	if gameFilter != "" {
+		corePath += "&game=" + url.QueryEscape(gameFilter)
+	}
+	code, b, err := s.shopCore.do(r, "GET", corePath, nil)
 	if err != nil || code != 200 {
 		log.Printf("%s game items: shop-core status %d err %v", logPrefix, code, err)
 		writeJSON(w, 200, map[string]any{"enabled": false, "items": []any{}})
 		return
 	}
 	var in struct {
-		Account string           `json:"account"`
-		Balance int64            `json:"balance"`
-		Items   []map[string]any `json:"items"`
+		Account string         `json:"account"`
+		Balance int64          `json:"balance"`
+		Items   []gameShopItem `json:"items"`
 	}
 	if json.Unmarshal(b, &in) != nil {
 		writeJSON(w, 200, map[string]any{"enabled": false, "items": []any{}})
 		return
 	}
-	if in.Items == nil {
-		in.Items = []map[string]any{}
+
+	counts := map[string]int{}
+	for _, it := range in.Items {
+		if it.Game != "" {
+			counts[it.Game]++
+		}
 	}
-	writeJSON(w, 200, map[string]any{"enabled": true, "linked": in.Account != "", "balance": in.Balance, "items": in.Items})
+	games := make([]gameShopSummary, 0, len(counts))
+	for g, n := range counts {
+		games = append(games, gameShopSummary{
+			Game:  g,
+			Name:  gameDisplayName(g),
+			Count: n,
+			Icon:  gameMeta[g].TitleID != "",
+		})
+	}
+	sort.Slice(games, func(i, j int) bool {
+		if games[i].Name != games[j].Name {
+			return games[i].Name < games[j].Name
+		}
+		return games[i].Game < games[j].Game
+	})
+
+	filtered := make([]gameShopItem, 0, len(in.Items))
+	for _, it := range in.Items {
+		if gameFilter != "" && it.Game != gameFilter {
+			continue
+		}
+		if hasArt && (!it.Art || it.Item == "") {
+			continue
+		}
+		if search != "" {
+			hay := strings.ToLower(it.Name + " " + gameDisplayName(it.Game) + " " + it.Game)
+			if !strings.Contains(hay, search) {
+				continue
+			}
+		}
+		filtered = append(filtered, it)
+	}
+	total := len(filtered)
+	paged := []gameShopItem{}
+	if offset < len(filtered) {
+		end := len(filtered)
+		if limit > 0 && offset+limit < end {
+			end = offset + limit
+		}
+		paged = filtered[offset:end]
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"enabled": true,
+		"linked":  in.Account != "",
+		"balance": in.Balance,
+		"total":   total,
+		"offset":  offset,
+		"games":   games,
+		"items":   paged,
+	})
 }
 
 // shopGameRedeem answers POST /ashigaru/api/v1/game-items/redeem {game, game_ref, expected_price, trans_id}. The
@@ -123,13 +276,6 @@ func (s *server) shopGameRedeem(w http.ResponseWriter, r *http.Request, baasUser
 	w.Write(b)
 }
 
-// gameIconID is each hosted game's Switch title id: its icon heads the game's section (the website draws the same
-// icon, /titles/icon/<id>).
-var gameIconID = map[string]string{
-	"dst":          "010090100E334000",
-	"stumble-guys": "0100A9E01AE9A000",
-}
-
 var gameIcons sync.Map // game -> iconBlob
 
 type iconBlob struct {
@@ -167,7 +313,7 @@ func (s *server) shopGameItemArt(w http.ResponseWriter, r *http.Request, item st
 // shopGameIcon answers GET /ashigaru/api/v1/game-items/icon?game=: the game's own icon for its section header.
 func (s *server) shopGameIcon(w http.ResponseWriter, r *http.Request) {
 	g := r.URL.Query().Get("game")
-	id := gameIconID[g]
+	id := gameMeta[g].TitleID
 	if s.shopCore == nil || id == "" {
 		http.NotFound(w, r)
 		return

@@ -1,5 +1,11 @@
 # Changelog -- nx-shop
 
+## v0.5.10 — 2026-12-20
+
+- Fix Switch eShop WebProcess OOM/crash when opening **Game Items** with large Rewards catalogs (8,350+ items across 10 games): add server-side `game`, `q`, `has_art`, `offset`, and `limit` filtering/pagination plus `games` summary metadata to `GET /ashigaru/api/v1/game-items`, and update the storefront to render Game Items with game filter chips and fixed 25-item pages (5×5 grid).
+- Reduce startup payload and eliminate duplicate `/game-items` fetches via a 5-item summary query (`?limit=5&has_art=1`) with in-flight request deduplication, and move Search's Game Items matching to server-side `?q=...&limit=10`.
+- Register all hosted Switch Rewards games (display names and title IDs) in `gameMeta` so `GET /ashigaru/api/v1/game-items/icon` serves real icons instead of 404s, and replace the closure-scoped inline `onerror="this.outerHTML=GIFTBOX"` handler with a delegated capturing error listener.
+
 ## v0.5.9 — 2026-12-19
 
 - Serve a dedicated unsupported-DLC notice page (instead of falling back to the OpenPak eShop main page) when a Switch game opens the eShop for DLC, add-on content, catalog tickets, retail product details, `mode=mini`, or non-system `src_app_id` launches. Includes a focused **Return to game** button and `B` footer/key binding that exit the shop applet cleanly (`endApplet` with `eshop://success` fallback). Also fixes client-side `route()` races where `section('highlights')` asynchronously overwrote detail/unavailable views and avoids passing a dummy callback to zero-argument `nxCall('endApplet', [], null)`.

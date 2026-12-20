@@ -348,3 +348,14 @@ real-money products. Fall Guys reads `consumables` from
 it displays its store. Don’t Starve Together reads `consumable_items` from
 `GET /civil/v1/consumables/<id>/items`. Both responses have zero length and
 total. The games read Rewards balances and cosmetic offers separately.
+
+### Game Items (Rewards)
+
+`GET /ashigaru/api/v1/game-items` relays the Rewards catalog through `shop-core` and supports
+optional `game=<slug>`, `q=<search>`, `has_art=1`, `offset=<n>`, and `limit=<n>` (capped at 200)
+query parameters, returning `{enabled, linked, balance, total, offset, games, items}`. The
+storefront fetches a 5-item summary (`?limit=5&has_art=1`) for Home and header balance, queries
+`?q=...&limit=10` for Search, and renders the Game Items tab with game filter chips and fixed
+25-item pages (`?game=...&offset=...&limit=25`) so the Switch WebApplet never allocates thousands
+of DOM nodes and `<img>` elements at once. `GET /ashigaru/api/v1/game-items/icon?game=<slug>`
+resolves title icons for all hosted Switch Rewards games via `gameMeta`.

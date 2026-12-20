@@ -744,7 +744,7 @@ func storePage() string {
 		navButton("owned", "Your Titles", `<path d="M12 20s-7.5-4.6-7.5-10A4.5 4.5 0 0 1 12 7.4 4.5 4.5 0 0 1 19.5 10c0 5.4-7.5 10-7.5 10z"/>`) +
 		`<button class="leave" id="close" type="button"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></span>Close</button>` +
 		`</nav><section id="main"><div id="banner" class="banner"></div><div id="app"><p class="empty">Loading…</p></div></section>` +
-		`<script>` + shopBridgeJS + footerJS + shopCatsJS() + shopAppJS + `</script></body></html>`
+		`<script>` + shopBridgeJS + footerJS + shopCatsJS() + shopGamesJS() + shopAppJS + `</script></body></html>`
 }
 
 // unavailablePage renders the dedicated console notice shown when a game opens the eShop
@@ -884,7 +884,12 @@ background:var(--accent);color:var(--on-accent);border:1px solid var(--accent);b
 .card img,.card .gift{display:block;width:100%;height:auto;aspect-ratio:1/1;object-fit:cover;border-radius:1.8vh;background:var(--paper-2);border:1px solid var(--line)}
 .card .n{margin-top:1vh;padding:0 .3vw;font-size:2.4vh;font-weight:650;letter-spacing:-.01em;line-height:1.25;
 overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.card .g{display:block;margin-top:.2vh;padding:0 .3vw;font-size:1.9vh;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .card .c,.card .pts{display:block;margin-top:.3vh;padding:0 .3vw;font-size:2.1vh;font-weight:650;color:var(--ink-2)}
+.pager{display:flex;align-items:center;gap:1vw;flex-wrap:wrap}
+.pager.foot{justify-content:center;margin-top:3.2vh}
+.pager .pinfo{font-size:2.3vh;font-weight:600;color:var(--muted);padding:0 .6vw}
+.pager .sort:disabled{opacity:.4;cursor:default}
 .card .pts{color:var(--accent)}
 .card .c{font-weight:500;color:var(--muted)}
 .badge{position:absolute;top:1vh;left:1vh;display:inline-flex;align-items:center;gap:.4vw;padding:.3vh .9vw;border-radius:.9vh;font-size:1.9vh;font-weight:700;
@@ -1120,72 +1125,187 @@ function section(v,focusFirst){
 
 // Game items, unlocked for Rewards points (card #148): the same points and ledger as the OpenPak website
 // and the games' own shops. Points only. The section appears only when the shop is configured for it.
-var GAMES={dst:"Don't Starve Together","stumble-guys":"Stumble Guys"}, items=null, pointsNow=null;
+// Items are paged server-side (25 cards per page = 5 rows of 5) so the Switch WebApplet stays well
+// within its memory budget regardless of how large the Rewards catalog grows.
+var GI_PAGE=25, giSummary=null, giSummaryReq=null, giPageCache={}, giGames=[], giLinked=false, pointsNow=0;
+var giGame='all', giPage=0, giSeq=0, searchSeq=0;
 var GIFT='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12v8H4v-8M2 7h20v5H2zM12 22V7M12 7H7.5a2.5 2.5 0 1 1 0-5C11 2 12 7 12 7zM12 7h4.5a2.5 2.5 0 1 0 0-5C13 2 12 7 12 7z"/></svg>';
+var GIFTBOX='<span class="gift">'+GIFT+'</span>';
 var NEEDS={wanda_none:'Wanda',wormwood_none:'Wormwood',wortox_none:'Wortox',wurt_none:'Wurt'};
+app.addEventListener('error',function(e){
+ var t=e.target;
+ if(!t||t.tagName!=='IMG'){return;}
+ if(t.classList.contains('pic')){t.outerHTML=GIFTBOX;}
+ else if(t.classList.contains('gicon')){t.remove();}
+},true);
 function needs(it){return (it.locked||[]).map(function(k){return NEEDS[k]||k;}).join(', ');}
-function gname(g){return GAMES[g]||String(g).toUpperCase();}
-function loadItems(force){
- if(items&&!force){return Promise.resolve(items);}
- return api('/game-items').then(function(r){
-  items=r.status===200?r.body:{enabled:false,items:[]};
-  pointsNow=items.balance;
-  $('nav-items').hidden=!items.enabled;
-  var b=$('bal');if(items.enabled&&items.linked){b.innerHTML=items.balance+' <small>points</small>';b.hidden=false;}
-  return items;});
+function gname(g){
+ if(GAMES&&GAMES[g]){return GAMES[g];}
+ return String(g||'').replace(/[-_]+/g,' ').replace(/\b\w/g,function(c){return c.toUpperCase();});
+}
+function gicon(g){
+ if(!GAMEICONS||!GAMEICONS[g]){return '';}
+ return '<img class="gicon" src="/ashigaru/api/v1/game-items/icon?game='+encodeURIComponent(g)+'" alt="">';
+}
+function updateBal(){
+ var b=$('bal');
+ if(giSummary&&giSummary.enabled&&giLinked){b.innerHTML=pointsNow+' <small>points</small>';b.hidden=false;}
+ else{b.hidden=true;}
+}
+function syncItemsMeta(d){
+ if(!d){return;}
+ if(typeof(d.linked)==='boolean'){giLinked=d.linked;}
+ if(typeof(d.balance)==='number'){pointsNow=d.balance;}
+ if(d.enabled){$('nav-items').hidden=false;}
+ updateBal();
+}
+function invalidateItems(){giSummary=null;giSummaryReq=null;giPageCache={};}
+function loadItemsSummary(force){
+ if(!force&&giSummary){return Promise.resolve(giSummary);}
+ if(!force&&giSummaryReq){return giSummaryReq;}
+ var p=api('/game-items?limit=5&has_art=1').then(function(r){
+  var d=r.status===200?r.body:{enabled:false,items:[],games:[],total:0};
+  giSummary=d;
+  giGames=d.games||[];
+  $('nav-items').hidden=!d.enabled;
+  syncItemsMeta(d);
+  if(giSummaryReq===p){giSummaryReq=null;}
+  return d;
+ },function(e){
+  if(giSummaryReq===p){giSummaryReq=null;}
+  throw e;
+ });
+ giSummaryReq=p;
+ return p;
+}
+function loadItemsPage(game,page,force){
+ var key=game+':'+page;
+ if(!force&&giPageCache[key]){return Promise.resolve(giPageCache[key]);}
+ var qs='?offset='+(page*GI_PAGE)+'&limit='+GI_PAGE;
+ if(game&&game!=='all'){qs+='&game='+encodeURIComponent(game);}
+ return api('/game-items'+qs).then(function(r){
+  if(r.status!==200){throw new Error(String(r.status));}
+  var d=r.body||{enabled:false,items:[],total:0};
+  syncItemsMeta(d);
+  if((!game||game==='all')&&d.games&&d.games.length){giGames=d.games;}
+  giPageCache[key]=d;
+  return d;
+ });
 }
 function itemArt(it,big){
- if(it.art&&it.item){return '<img class="pic'+(big?' big':'')+'" src="/ashigaru/api/v1/game-items/'+encodeURIComponent(it.item)+'/art" alt="" loading="lazy" decoding="async" onerror="this.outerHTML=GIFTBOX">';}
- return '<span class="gift">'+GIFT+'</span>';
+ if(it.art&&it.item){return '<img class="pic'+(big?' big':'')+'" src="/ashigaru/api/v1/game-items/'+encodeURIComponent(it.item)+'/art" alt="" loading="lazy" decoding="async">';}
+ return GIFTBOX;
 }
-var GIFTBOX='<span class="gift">'+GIFT+'</span>';
-function itemCard(it,i){
+function itemCard(it,i,showGame){
  var lk=!it.owned&&it.locked&&it.locked.length;
  var badge=it.owned?'<span class="badge own">Owned</span>':(it.locked&&it.locked.length?'<span class="badge lock">Needs '+(it.locked.length>1?it.locked.length+' characters':esc(needs(it)))+'</span>':'');
  return '<button class="card item'+(lk?' locked':'')+'" data-i="'+i+'">'+badge+itemArt(it)+'<span class="n">'+esc(it.name)+'</span>'+
+  (showGame?'<span class="g">'+esc(gname(it.game))+'</span>':'')+
   '<span class="pts">'+(it.owned?'&nbsp;':it.price+' points')+'</span></button>';
 }
-function gameShelves(list){
- var order=[],by={};
- list.forEach(function(it,i){if(!by[it.game]){by[it.game]=[];order.push(it.game);}by[it.game].push(itemCard(it,i));});
- order.sort(function(a,b){return gname(a)<gname(b)?-1:1;});
- return order.map(function(g){
-  return '<h2 class="gh"><img class="gicon" src="/ashigaru/api/v1/game-items/icon?game='+encodeURIComponent(g)+'" alt="" onerror="this.remove()">'+esc(gname(g))+'</h2><div class="grid">'+by[g].join('')+'</div>';}).join('');
+function gameChips(){
+ if(!giGames.length){return '';}
+ var total=0;
+ for(var i=0;i<giGames.length;i++){total+=(giGames[i].count||0);}
+ var out='<div class="chips" id="gi-chips"><button class="chip'+(giGame==='all'?' on':'')+'" data-game="all">All ('+total+')</button>';
+ for(var j=0;j<giGames.length;j++){
+  var g=giGames[j];
+  out+='<button class="chip'+(giGame===g.game?' on':'')+'" data-game="'+esc(g.game)+'">'+esc(g.name||gname(g.game))+' ('+(g.count||0)+')</button>';
+ }
+ return out+'</div>';
+}
+function pagerBar(page,total,idPrefix){
+ var pages=Math.max(1,Math.ceil(total/GI_PAGE));
+ if(pages<=1){return '';}
+ var start=page*GI_PAGE+1, end=Math.min(total,(page+1)*GI_PAGE);
+ return '<div class="pager foot"><button class="sort" id="'+idPrefix+'prev" type="button"'+(page<=0?' disabled':'')+'>‹ Previous</button>'+
+  '<span class="pinfo">Page '+(page+1)+' of '+pages+' · '+start+'–'+end+' of '+total+'</span>'+
+  '<button class="sort" id="'+idPrefix+'next" type="button"'+(page+1>=pages?' disabled':'')+'>Next ›</button></div>';
 }
 function itemsView(){
- loadItems().then(function(d){
-  if(!d.enabled){return info('Game Items','Game items are not available right now.');}
-  var note=token?(d.linked?'You have '+d.balance+' points.':'Link this console to your OpenPak account to use points.'):'Sign-in has not reached the shop yet.';
+ var seq=++giSeq;
+ app.innerHTML='<div class="head"><h1>Game Items</h1></div><p class="empty">Loading…</p>';
+ loadItemsSummary().then(function(sum){
+  if(blocked||seq!==giSeq||!view||view.v!=='items'){return;}
+  if(!sum.enabled){return info('Game Items','Game items are not available right now.');}
+  if(giGame!=='all'&&!giGames.some(function(g){return g.game===giGame;})){giGame='all';giPage=0;}
+  var note=token?(giLinked?'You have '+pointsNow+' points.':'Link this console to your OpenPak account to use points.'):'Sign-in has not reached the shop yet.';
   app.innerHTML='<div class="head"><h1>Game Items</h1></div><p class="msg lead">Unlock extras for your games with Rewards points. '+esc(note)+'</p>'+
-   (d.items.length?gameShelves(d.items):'<p class="empty">No game items are on offer yet.</p>');
-  var c=app.querySelectorAll('.card.item');
-  for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(+this.getAttribute('data-i'));});}
- }).catch(function(e){show('The shop could not be reached ('+e.message+').');});
+   gameChips()+'<div id="gi-body"><p class="empty">Loading…</p></div>';
+  var chipsEl=$('gi-chips');
+  if(chipsEl){
+   var cb=chipsEl.querySelectorAll('.chip');
+   for(var k=0;k<cb.length;k++){
+    cb[k].addEventListener('click',function(){
+     var g=this.getAttribute('data-game');
+     if(g===giGame&&giPage===0){return;}
+     giGame=g; giPage=0;
+     var all=chipsEl.querySelectorAll('.chip');
+     for(var m=0;m<all.length;m++){all[m].className='chip'+(all[m].getAttribute('data-game')===giGame?' on':'');}
+     renderPage(false);
+    });
+   }
+  }
+  function renderPage(focusFirst){
+   var pseq=++giSeq;
+   var body=$('gi-body');
+   if(!body){return;}
+   body.innerHTML='<p class="empty">Loading…</p>';
+   loadItemsPage(giGame,giPage).then(function(d){
+    if(blocked||pseq!==giSeq||!view||view.v!=='items'){return;}
+    var list=d.items||[], total=typeof(d.total)==='number'?d.total:list.length;
+    if(giPage>0&&!list.length&&total>0){giPage=Math.max(0,Math.ceil(total/GI_PAGE)-1);return renderPage(focusFirst);}
+    var hdr=giGame!=='all'?'<h2 class="gh">'+gicon(giGame)+esc(gname(giGame))+'</h2>':'';
+    if(!list.length){body.innerHTML=hdr+'<p class="empty">No game items are on offer yet.</p>';return;}
+    var showG=giGame==='all';
+    body.innerHTML=hdr+'<div class="grid" id="gi-grid">'+list.map(function(it,idx){return itemCard(it,idx,showG);}).join('')+'</div>'+pagerBar(giPage,total,'gi-');
+    var c=body.querySelectorAll('.card.item');
+    for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(list[+this.getAttribute('data-i')],function(){section('items',true);});});}
+    var prev=$('gi-prev'), next=$('gi-next');
+    if(prev){prev.addEventListener('click',function(){if(giPage>0){giPage--;$('main').scrollTop=0;renderPage(true);}});}
+    if(next){next.addEventListener('click',function(){if((giPage+1)*GI_PAGE<total){giPage++;$('main').scrollTop=0;renderPage(true);}});}
+    if(focusFirst&&c.length){c[0].focus();}
+   }).catch(function(e){if(pseq===giSeq){show('The shop could not be reached ('+e.message+').');}});
+  }
+  renderPage(false);
+ }).catch(function(e){if(seq===giSeq){show('The shop could not be reached ('+e.message+').');}});
 }
-function itemDetail(i){
- var it=items.items[i]; hide();
- view=function(){itemDetail(i);}; view.gi=1; back=function(){section('items',true);}; chrome();
+function itemDetail(it,fromFn){
+ if(!it){return section('items',true);}
+ hide();
+ var backTo=fromFn||function(){section('items',true);};
+ view=function(){itemDetail(it,backTo);}; view.gi=1; back=backTo; chrome();
  var lockedNow=!it.owned&&it.locked&&it.locked.length;
  var act=it.owned?'<p class="msg">You already have this item.</p>':
-  (!items.linked?'<p class="msg">Link this console to your OpenPak account to use points.</p>':
+  (!giLinked?'<p class="msg">Link this console to your OpenPak account to use points.</p>':
   lockedNow?'<button class="act off" id="needs" type="button">Needs '+esc(needs(it))+'</button><p class="sub">The game needs you to unlock '+esc(needs(it))+' first. Get that character\'s chest, then come back.</p>':
-  '<button class="act" id="unlock">Unlock for '+it.price+' points</button><p class="sub">You have '+items.balance+' points.</p>');
+  '<button class="act" id="unlock">Unlock for '+it.price+' points</button><p class="sub">You have '+pointsNow+' points.</p>');
  app.innerHTML='<div class="detail"><div class="art">'+itemArt(it,1)+'</div><div><h1>'+esc(it.name)+'</h1><p class="pub">'+esc(gname(it.game))+'</p>'+
   '<div class="price">'+(it.owned?'Owned':it.price+' points')+'</div><div class="acts">'+act+'</div>'+
   '<h2>Details</h2><div class="kv"><b>Game</b><span>'+esc(gname(it.game))+'</span><b>Type</b><span>'+esc(it.slot||'item')+'</span><b>Cost</b><span>'+it.price+' points</span></div></div></div>';
  var nd=$('needs'); if(nd){nd.focus();}
- var u=$('unlock'); if(u){u.focus();u.addEventListener('click',function(){unlock(i);});}
+ var u=$('unlock'); if(u){u.focus();u.addEventListener('click',function(){unlock(it,backTo);});}
 }
-function unlock(i){
- var it=items.items[i]; hide(); app.innerHTML='<p class="empty">Unlocking '+esc(it.name)+'…</p>';
+function unlock(it,fromFn){
+ hide(); app.innerHTML='<p class="empty">Unlocking '+esc(it.name)+'…</p>';
  api('/game-items/redeem',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({game:it.game,game_ref:it.game_ref,expected_price:it.price,trans_id:'nx'+Date.now()+Math.random().toString(36).slice(2,8)})}).then(function(r){
   if(r.status===200){report({event:'game_item_unlocked',game:it.game,game_ref:it.game_ref});
-   return loadItems(true).then(function(){itemDetail(i);app.insertAdjacentHTML('afterbegin','<p class="msg ok">Unlocked. It will show up in the game.</p>');});}
+   it.owned=true;
+   if(r.body&&typeof(r.body.balance)==='number'){pointsNow=r.body.balance;updateBal();}
+   invalidateItems();
+   loadItemsSummary(true).catch(function(){});
+   itemDetail(it,fromFn);
+   app.insertAdjacentHTML('afterbegin','<p class="msg ok">Unlocked. It will show up in the game.</p>');
+   return;}
   var c=r.body&&r.body.code;
+  if(r.body&&typeof(r.body.balance)==='number'){pointsNow=r.body.balance;updateBal();}
+  if(c==='owned'){it.owned=true;}
   var m=r.status===402?'You need '+(it.price-(r.body.balance||0))+' more points for this item.':c==='owned'?'You already have this item.':c==='requires'?'The game needs you to unlock a character first.':c==='price_mismatch'?'The points cost changed. Open the list again.':r.status===404?'Link this console to your OpenPak account to use points.':'This item could not be unlocked right now.';
-  loadItems(true).then(function(){itemDetail(i);show(m);});
- }).catch(function(){itemDetail(i);show('The points ledger could not be reached.');});
+  invalidateItems();
+  loadItemsSummary(true).catch(function(){});
+  itemDetail(it,fromFn);show(m);
+ }).catch(function(){itemDetail(it,fromFn);show('The points ledger could not be reached.');});
 }
 var SEARCHQ='', SEARCHCAT='all', SEARCHPRICE='any';
 var PRICES={any:'Any',free:'Free',points:'Points'};
@@ -1197,13 +1317,26 @@ function search(){
  lab();
  function plab(){$('fptsv').textContent=PRICES[SEARCHPRICE];}
  plab();
- function run(){SEARCHQ=q.value;Promise.all([load(),loadItems().catch(function(){return {items:[]};})]).then(function(r){var ts=r[0],its=(r[1].items||[]);var s=q.value.trim().toLowerCase();
-  var hit=s&&SEARCHPRICE!=='points'?ts.filter(function(t){return (t.name+' '+(t.publisher||'')).toLowerCase().indexOf(s)>=0&&(SEARCHCAT==='all'||t.category===SEARCHCAT);}):[];
-  var ih=s&&SEARCHCAT==='all'&&SEARCHPRICE!=='free'?its.map(function(it,i){return {it:it,i:i};}).filter(function(x){return (x.it.name+' '+gname(x.it.game)).toLowerCase().indexOf(s)>=0;}):[];
-  $('res').innerHTML=s?((hit.length?'<div class="rowh"><h2>Titles</h2></div><div class="grid" id="tg"></div>':'')+(ih.length?'<div class="rowh"><h2>Game Items</h2></div><div class="grid" id="ig">'+ih.slice(0,10).map(function(x){return itemCard(x.it,x.i);}).join('')+'</div>':'')+(hit.length||ih.length?'':'<p class="empty">No titles match “'+esc(q.value)+'”.</p>')):'';
-  if(hit.length){pager($('tg'),hit);}
-  var c=$('res').querySelectorAll('.card.item');for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(+this.getAttribute('data-i'));});}});}
- q.addEventListener('input',run);q.addEventListener('change',run);$('go').addEventListener('click',run);
+ function run(){
+  SEARCHQ=q.value;
+  var seq=++searchSeq;
+  var s=q.value.trim().toLowerCase();
+  if(!s){$('res').innerHTML='';return;}
+  var wantItems=SEARCHCAT==='all'&&SEARCHPRICE!=='free';
+  var ip=wantItems?api('/game-items?q='+encodeURIComponent(s)+'&limit=10').then(function(r){return r.status===200&&r.body.enabled?(r.body.items||[]):[];}).catch(function(){return [];}):Promise.resolve([]);
+  Promise.all([load(),ip]).then(function(r){
+   if(blocked||seq!==searchSeq||!view||view.v!=='search'){return;}
+   var ts=r[0], ih=r[1];
+   var hit=SEARCHPRICE!=='points'?ts.filter(function(t){return (t.name+' '+(t.publisher||'')).toLowerCase().indexOf(s)>=0&&(SEARCHCAT==='all'||t.category===SEARCHCAT);}):[];
+   $('res').innerHTML=(hit.length?'<div class="rowh"><h2>Titles</h2></div><div class="grid" id="tg"></div>':'')+(ih.length?'<div class="rowh"><h2>Game Items</h2></div><div class="grid" id="ig">'+ih.map(function(it,idx){return itemCard(it,idx,true);}).join('')+'</div>':'')+(hit.length||ih.length?'':'<p class="empty">No titles match “'+esc(q.value)+'”.</p>');
+   if(hit.length){pager($('tg'),hit);}
+   var c=$('res').querySelectorAll('.card.item');for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(ih[+this.getAttribute('data-i')],function(){section('search',false);});});}
+  });
+ }
+ var stimer=null;
+ q.addEventListener('input',function(){clearTimeout(stimer);stimer=setTimeout(run,180);});
+ q.addEventListener('change',function(){clearTimeout(stimer);run();});
+ $('go').addEventListener('click',function(){clearTimeout(stimer);run();});
  $('fpts').addEventListener('click',function(){var k=Object.keys(PRICES);SEARCHPRICE=k[(k.indexOf(SEARCHPRICE)+1)%k.length];plab();run();$('fpts').focus();});
  $('fcat').addEventListener('click',function(){var k=CATS.map(function(c){return c.key;});SEARCHCAT=k[(k.indexOf(SEARCHCAT)+1)%k.length];lab();run();$('fcat').focus();});
  // Leave A and Enter to the console browser's native input activation so swkbd opens when
@@ -1213,14 +1346,14 @@ function search(){
 // Home: the carousel, then rows of tiles (the console eShop's Discover page).
 var slide=0, slideTimer=null;
 function home(){
- Promise.all([load(),loadItems().catch(function(){return {enabled:false,items:[]};})]).then(function(r){
-  if(blocked){return;}
-  var ts=r[0].slice(),d=r[1],its=d.enabled?d.items:[];
+ Promise.all([load(),loadItemsSummary().catch(function(){return {enabled:false,items:[]};})]).then(function(r){
+  if(blocked||!view||view.v!=='highlights'){return;}
+  var ts=r[0].slice(),d=r[1],its=d.enabled?(d.items||[]):[];
   ts.sort(sorts.updated[1]);
   var slides=[];
-  if(its.length){var pics=its.filter(function(x){return x.art;}).slice(0,3);
+  if(its.length){var pics=its.slice(0,3);
    slides.push({k:'Game Items',h:'Unlock extras with Rewards points',s:'Chests and cosmetics for '+esc(gname(its[0].game))+' and more.',go:'items',
-    pics:'<img src="/ashigaru/api/v1/game-items/icon?game='+encodeURIComponent(its[0].game)+'" alt="">'+pics.map(function(x){return '<img src="/ashigaru/api/v1/game-items/'+encodeURIComponent(x.item)+'/art" alt="">';}).join('')});}
+    pics:gicon(its[0].game)+pics.map(function(x){return '<img src="/ashigaru/api/v1/game-items/'+encodeURIComponent(x.item)+'/art" alt="">';}).join('')});}
   if(ts.length){slides.push({k:'New and updated',h:esc(ts[0].name),s:esc(ts[0].publisher||'Free homebrew'),tid:ts[0].title_id,pics:'<img src="'+esc(ts[0].icon)+'" alt="">'});}
   if(ts.length>1){slides.push({k:'Free to get',h:esc(ts[1].name),s:esc(ts[1].publisher||'Free homebrew'),tid:ts[1].title_id,pics:'<img src="'+esc(ts[1].icon)+'" alt="">'});}
   function hero(){var s=slides[slide%slides.length];
@@ -1228,10 +1361,11 @@ function home(){
     '<div class="dots">'+slides.map(function(_,i){return '<i class="'+(i===slide%slides.length?'on':'')+'"></i>';}).join('')+'</div>';}
   var h=slides.length?'<div id="car">'+hero()+'</div>':'';
   var row1='<div class="rowh"><h2>New and updated</h2><span class="more">Browse all</span></div><div class="grid" id="hg"></div>';
-  var row2=its.length?'<div class="rowh"><h2>Game Items</h2><span class="more">See all</span></div><div class="grid" id="hi">'+its.filter(function(x){return x.art;}).slice(0,5).map(function(x){return itemCard(x,its.indexOf(x));}).join('')+'</div>':'';
+  var rowItems=its.slice(0,5);
+  var row2=rowItems.length?'<div class="rowh"><h2>Game Items</h2><span class="more">See all</span></div><div class="grid" id="hi">'+rowItems.map(function(x,idx){return itemCard(x,idx,true);}).join('')+'</div>':'';
   app.innerHTML=h+row1+row2;
   var g=$('hg');if(g){g.innerHTML=ts.slice(0,5).map(card).join('');wire(g);}
-  var c=app.querySelectorAll('#hi .card.item');for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(+this.getAttribute('data-i'));});}
+  var c=app.querySelectorAll('#hi .card.item');for(var j=0;j<c.length;j++){c[j].addEventListener('click',function(){itemDetail(rowItems[+this.getAttribute('data-i')],function(){section('highlights',true);});});}
   function bind(){var b=$('hero');if(!b){return;}b.addEventListener('click',function(){var s=slides[slide%slides.length];if(s.go){section(s.go,true);}else{detail(s.tid);}});}
   bind();
   if(slideTimer){clearInterval(slideTimer);}
@@ -1392,7 +1526,7 @@ function route(){
 if(!bridge.present){show('This is the console shop opened in a plain browser: browsing works, getting titles does not.');}
 report({event:'page',path:location.pathname,query:location.search,bridge:bridge.present});
 route();
-loadItems().catch(function(){});
-identify(function(){catalog=null;items=null;loadItems().catch(function(){});avatar();report({event:'identified'});if(!blocked&&view){view();}});
+loadItemsSummary().catch(function(){});
+identify(function(){catalog=null;invalidateItems();loadItemsSummary(true).catch(function(){});avatar();report({event:'identified'});if(!blocked&&view){view();}});
 })();
 `
