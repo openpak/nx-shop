@@ -139,6 +139,9 @@ func newShopStateFrom(dir string, store shopStore) (*shopState, error) {
 		if err := s.applyDoc(raw); err != nil {
 			return nil, err
 		}
+		if pruned := s.pruneSharedDeviceLinks(); pruned > 0 {
+			log.Printf("%s pruned %d shared/sentinel device link/redemption row(s) on startup", logPrefix, pruned)
+		}
 	} else if dir != "" {
 		if b, rerr := os.ReadFile(dir + "/state.json"); rerr == nil {
 			if err := s.applyDoc(b); err != nil {

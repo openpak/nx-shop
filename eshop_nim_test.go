@@ -7,6 +7,7 @@ package main
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"github.com/openpak/nx-common/nxtls"
 	"net/http"
 	"net/http/httptest"
@@ -946,5 +947,193 @@ func TestPearljamApplicationConsumables(t *testing.T) {
 		if ok != tc.listed || len(groups) != 0 || ok && (body["total"] != float64(0) || body["length"] != float64(0)) {
 			t.Fatalf("invalid groups for %s", tc.id)
 		}
+	}
+}
+
+// Regression (openpak/prds#707): completing a c2 program NCA fetch on atum transitions the
+// console's open task to completed so pushmo stops serving it on future ETag changes.
+// Partial ranges, HEAD, c1, control icon fetches, and base-only fetches when a patch exists
+// must not complete the task prematurely.
+func TestAtumCompletesOpenTaskAndRemovesFromPushmo(t *testing.T) {
+	s, content := contentServerFor(t)
+	tok := naIDTokenFor(s)
+	linkConsole(t, s)
+	shopReq(s, "POST", "/ashigaru/api/v1/catalog/"+testTitleID+"/acquire", tok, "")
+	rec := shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok, `{"title_id":"`+testTitleID+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("task = %d: %s", rec.Code, rec.Body.String())
+	}
+	taskID := decodeBody(t, rec)["id"].(string)
+
+	const pushmoHost = "pushmo.hac.lp1.eshop.nintendo.net"
+	const atumHost = "atum.hac.lp1.d4c.nintendo.net"
+	cid := "aa" + strings.Repeat("0", 30)
+	c2Path := "/c2/" + testTitleID + "/c/c/" + cid
+	edge := s.dragonsEdgeToken(testDevice, []string{testTitleID})
+
+	// Non-completing fetches: HEAD, control icon, c1, and partial Range.
+	if r := atumReq(s, "HEAD", atumHost, c2Path, edge); r.Code != 200 {
+		t.Fatalf("HEAD = %d", r.Code)
+	}
+	if r := atumReq(s, "GET", atumHost, "/c2/a/d/"+testTitleID, edge); r.Code != 200 {
+		t.Fatalf("control = %d", r.Code)
+	}
+	if r := atumReq(s, "GET", atumHost, "/c1/"+testTitleID+"/c/c/"+cid, edgeDToken(timeNowUnix()+3600, testDevice)); r.Code != 200 {
+		t.Fatalf("c1 = %d", r.Code)
+	}
+	req := httptest.NewRequest("GET", "https://"+atumHost+c2Path, nil)
+	req.Host = atumHost
+	req.Header.Set("User-Agent", consoleUA())
+	req.Header.Set("X-Nintendo-DenebEdgeToken", edge)
+	req.Header.Set("Range", "bytes=0-99")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 206 {
+		t.Fatalf("partial range = %d", w.Code)
+	}
+	if got := s.shop.task(taskID, testNAID).State; got != "queued" {
+		t.Fatalf("task state after non-final fetches = %q, want queued", got)
+	}
+
+	// Final Range reaching EOF completes the task and removes it from pushmo.
+	req = httptest.NewRequest("GET", "https://"+atumHost+c2Path, nil)
+	req.Host = atumHost
+	req.Header.Set("User-Agent", consoleUA())
+	req.Header.Set("X-Nintendo-DenebEdgeToken", edge)
+	req.Header.Set("Range", fmt.Sprintf("bytes=100-%d", len(content)-1))
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, req)
+	if w.Code != 206 {
+		t.Fatalf("final range = %d", w.Code)
+	}
+	if got := s.shop.task(taskID, testNAID).State; got != "completed" {
+		t.Fatalf("task state after final c2 range = %q, want completed", got)
+	}
+	if pm := hostReq(s, pushmoHost, "GET", "/pushmo/d/"+testDevice+".json", "", ""); pm.Code != 200 || !strings.Contains(pm.Body.String(), `"tasks":[]`) {
+		t.Fatalf("pushmo after completion = %d %s, want empty tasks", pm.Code, pm.Body.String())
+	}
+
+	// With a published patch, base NCA completion leaves the task open until the patch NCA finishes.
+	withPatch(t, s, 131072)
+	s.shop.reloadCatalog()
+	s.shop.mu.Lock()
+	s.shop.Catalog[testTitleID].Content = []ShopContent{{
+		ContentID: cid, File: "content/test.bin", Size: int64(len(content)), SHA256: sha256Hex(content), ContentType: "program",
+	}}
+	s.shop.mu.Unlock()
+	rec2 := shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok, `{"title_id":"`+testTitleID+`"}`)
+	if rec2.Code != 200 {
+		t.Fatalf("task2 = %d: %s", rec2.Code, rec2.Body.String())
+	}
+	task2ID := decodeBody(t, rec2)["id"].(string)
+	if r := atumReq(s, "GET", atumHost, c2Path, edge); r.Code != 200 {
+		t.Fatalf("base GET = %d", r.Code)
+	}
+	if got := s.shop.task(task2ID, testNAID).State; got != "queued" {
+		t.Fatalf("task2 completed on base fetch while patch exists: state=%q", got)
+	}
+	patchEdge := s.dragonsEdgeToken(testDevice, []string{testTitleID, testPatchID})
+	if r := atumReq(s, "GET", atumHost, "/c2/"+testPatchID+"/c/c/aa00000000000000000000000000000a", patchEdge); r.Code != 200 {
+		t.Fatalf("patch GET = %d", r.Code)
+	}
+	if got := s.shop.task(task2ID, testNAID).State; got != "completed" {
+		t.Fatalf("task2 state after patch GET = %q, want completed", got)
+	}
+	if ent := s.shop.entitlementFor(testNAID, testTitleID); ent.Version != 131072 {
+		t.Fatalf("entitlement version = %d, want 131072", ent.Version)
+	}
+}
+
+// Regression (openpak/prds#707): open tasks older than pushmoTaskMaxAge expire out of
+// pushmo so abandoned, console-canceled, or legacy tasks never replay on future updates.
+func TestPushmoExpiresStaleOpenTasks(t *testing.T) {
+	s := shopServerFor(t)
+	tok := naIDTokenFor(s)
+	linkConsole(t, s)
+	shopReq(s, "POST", "/ashigaru/api/v1/catalog/"+testTitleID+"/acquire", tok, "")
+	rec := shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok, `{"title_id":"`+testTitleID+`"}`)
+	if rec.Code != 200 {
+		t.Fatalf("task = %d: %s", rec.Code, rec.Body.String())
+	}
+	taskID := decodeBody(t, rec)["id"].(string)
+
+	// Age past pushmoTaskMaxAge.
+	stale := int64(pushmoTaskMaxAge.Seconds()) + 60
+	s.shop.mu.Lock()
+	for _, tk := range s.shop.Tasks {
+		if tk.ID == taskID {
+			tk.CreatedAt -= stale
+			tk.UpdatedAt -= stale
+		}
+	}
+	s.shop.mu.Unlock()
+
+	pm := hostReq(s, "pushmo.hac.lp1.eshop.nintendo.net", "GET", "/pushmo/d/"+testDevice+".json", "", "")
+	if pm.Code != 200 || !strings.Contains(pm.Body.String(), `"tasks":[]`) {
+		t.Fatalf("stale task still returned by pushmo: %d %s", pm.Code, pm.Body.String())
+	}
+}
+
+// Regression (openpak/prds#707): shared sentinel device IDs ("openpak-device" and all-zero
+// blanked-PRODINFO dids) must never be linked on beach, resolved by pushmo, or survive reload.
+func TestSharedSentinelDeviceIDsRejectedAndPruned(t *testing.T) {
+	s := shopServerFor(t)
+	tok := naIDTokenFor(s)
+	shopReq(s, "POST", "/ashigaru/api/v1/catalog/"+testTitleID+"/acquire", tok, "")
+	shopReq(s, "POST", "/ashigaru/api/v1/tasks", tok, `{"title_id":"`+testTitleID+`"}`)
+
+	for _, tc := range []struct {
+		name string
+		ua   string
+		dev  string
+	}{
+		{"all-zero UA did", "NintendoSDK Firmware/23.0.1 (platform:NX; did:0000000000000000; eid:lp1)", ""},
+		{"openpak-device token", "NintendoSDK Firmware/23.0.1 (platform:NX; did:0000000000000000; eid:lp1)", "openpak-device"},
+	} {
+		req := httptest.NewRequest("POST", "https://beach.hac.lp1.eshop.nintendo.net/v1/my/devices/hac/link", nil)
+		req.Host = "beach.hac.lp1.eshop.nintendo.net"
+		req.Header.Set("User-Agent", tc.ua)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		if tc.dev != "" {
+			req.Header.Set("DeviceAuthorization", "Bearer "+deviceTokenFor(s, tc.dev))
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != 401 {
+			t.Errorf("%s: beach link = %d, want 401", tc.name, w.Code)
+		}
+	}
+
+	// Even if legacy Postgres state contained poisoned sentinel links, pushmo refuses them
+	// and startup reload prunes them while keeping real device links intact.
+	s.shop.mu.Lock()
+	s.shop.Links.Links = append(s.shop.Links.Links,
+		&beachDeviceLink{DeviceID: "openpak-device", AccountID: testNAID},
+		&beachDeviceLink{DeviceID: "0000000000000000", AccountID: testNAID},
+		&beachDeviceLink{DeviceID: testDevice, AccountID: testNAID},
+	)
+	s.shop.Redemptions = append(s.shop.Redemptions,
+		&BundleRedemption{DeviceID: "openpak-device", AccountID: testNAID, ApplicationID: testTitleID},
+	)
+	s.shop.save()
+	s.shop.mu.Unlock()
+
+	for _, sentinel := range []string{"openpak-device", "0000000000000000"} {
+		req := httptest.NewRequest("GET", "https://pushmo.hac.lp1.eshop.nintendo.net/pushmo/d/"+sentinel+".json", nil)
+		req.Host = "pushmo.hac.lp1.eshop.nintendo.net"
+		req.Header.Set("User-Agent", "NintendoSDK Firmware/23.0.1 (platform:NX; did:0000000000000000; eid:lp1)")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, req)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), `"tasks":[]`) {
+			t.Errorf("pushmo /d/%s = %d %s, want empty tasks", sentinel, w.Code, w.Body.String())
+		}
+	}
+
+	reloaded := newShopStateWith(s.shop.dir, s.shop.store)
+	if len(reloaded.Links.Links) != 1 || reloaded.Links.Links[0].DeviceID != testDevice {
+		t.Fatalf("reloaded links = %+v, want only %s", reloaded.Links.Links, testDevice)
+	}
+	if len(reloaded.Redemptions) != 0 {
+		t.Fatalf("reloaded redemptions = %+v, want sentinel pruned", reloaded.Redemptions)
 	}
 }

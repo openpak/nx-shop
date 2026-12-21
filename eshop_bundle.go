@@ -68,11 +68,11 @@ const maxBundleContents = 64
 // published titles its linked accounts own, restricted to bundled applications this store
 // publishes (anything else could never install). One element per application id.
 func (s *shopState) deviceBundle(deviceID string) []bundleEntry {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if deviceID == "" {
+	if isSharedDeviceID(deviceID) {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	accounts := map[string]bool{}
 	for _, l := range s.Links.Links {
 		if l.DeviceID == deviceID {

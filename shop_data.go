@@ -609,8 +609,83 @@ func (s *shopState) tasksFor(accountID string) []*ShopTask {
 	return out
 }
 
-// openTasksFor returns every open (queued/downloading/paused) task across accounts,
+// pushmoTaskMaxAge bounds how long an uncompleted download task stays eligible for pushmo.
+// Tasks normally complete as soon as atum finishes serving the content NCA; this TTL ensures
+// abandoned, console-canceled, or legacy pre-fix queued tasks expire instead of replaying
+// whenever the pushmo ETag changes (openpak/prds#707).
+const pushmoTaskMaxAge = 24 * time.Hour
+
+// completeOpenTasksFor transitions every open task of accounts for appTitleID to completed
+// and advances the matching entitlement's installed version. Returns the count completed.
+func (s *shopState) completeOpenTasksFor(accounts []string, appTitleID string) int {
+	if len(accounts) == 0 || appTitleID == "" {
+		return 0
+	}
+	want := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		want[a] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := timeNowUnix()
+	completed := 0
+	for _, t := range s.Tasks {
+		if !want[t.AccountID] || t.TitleID != appTitleID {
+			continue
+		}
+		if t.State != "queued" && t.State != "downloading" && t.State != "paused" {
+			continue
+		}
+		t.State = "completed"
+		t.FailReason = ""
+		t.UpdatedAt = now
+		completed++
+		for _, e := range s.Entitlements {
+			if e.AccountID == t.AccountID && e.TitleID == t.TitleID && t.Version > e.Version {
+				e.Version = t.Version
+				e.UpdatedAt = now
+			}
+		}
+	}
+	if completed > 0 {
+		s.save()
+	}
+	return completed
+}
+
+// pruneSharedDeviceLinks strips any previously persisted device links or bundle redemptions
+// keyed by a non-unique sentinel device ID (e.g. "openpak-device" or all-zeros).
+func (s *shopState) pruneSharedDeviceLinks() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	keptLinks := s.Links.Links[:0]
+	for _, l := range s.Links.Links {
+		if isSharedDeviceID(l.DeviceID) {
+			removed++
+			continue
+		}
+		keptLinks = append(keptLinks, l)
+	}
+	s.Links.Links = keptLinks
+	keptReds := s.Redemptions[:0]
+	for _, r := range s.Redemptions {
+		if isSharedDeviceID(r.DeviceID) {
+			removed++
+			continue
+		}
+		keptReds = append(keptReds, r)
+	}
+	s.Redemptions = keptReds
+	if removed > 0 {
+		s.save()
+	}
+	return removed
+}
+
+// openTasksFor returns every fresh open (queued/downloading/paused) task across accounts,
 // ordered newest-first across all accounts (CreatedAt DESC, UpdatedAt DESC, append order DESC).
+// Tasks older than pushmoTaskMaxAge are skipped so stale/canceled downloads never replay.
 // Sorting across all accounts before per-title deduplication ensures a newer download request
 // from one profile on a console is never shadowed by an older open task from another profile.
 func (s *shopState) openTasksFor(accounts []string) []*ShopTask {
@@ -625,6 +700,7 @@ func (s *shopState) openTasksFor(accounts []string) []*ShopTask {
 		task *ShopTask
 		idx  int
 	}
+	cutoff := timeNowUnix() - int64(pushmoTaskMaxAge.Seconds())
 	s.mu.Lock()
 	var items []indexedTask
 	for i, t := range s.Tasks {
@@ -632,6 +708,9 @@ func (s *shopState) openTasksFor(accounts []string) []*ShopTask {
 			continue
 		}
 		if t.State != "queued" && t.State != "downloading" && t.State != "paused" {
+			continue
+		}
+		if max(t.UpdatedAt, t.CreatedAt) < cutoff {
 			continue
 		}
 		cp := *t

@@ -121,7 +121,7 @@ func (s *server) atum(w http.ResponseWriter, r *http.Request, body []byte) {
 				atumErr(w, r, 500, "cannot hash content", err.Error())
 				return
 			}
-			s.serveContentRange(w, r, rp, ShopContent{}, titleID, device)
+			s.serveContentRange(w, r, rp, ShopContent{}, titleID, device, false)
 			return
 		}
 	}
@@ -154,7 +154,7 @@ func (s *server) atum(w http.ResponseWriter, r *http.Request, body []byte) {
 			return
 		}
 	}
-	s.serveContentRange(w, r, path, c, titleID, device)
+	s.serveContentRange(w, r, path, c, titleID, device, parts[0] == "c2" && namedFile == "")
 }
 
 // atumHashes answers the /d route with the field names NIM's own parser reads
@@ -334,7 +334,7 @@ func (s *shopState) titleFile(titleID, which string) (string, ShopContent) {
 // did not pin: offset+size come from the entry, and a trailing mismatch against the pinned
 // sha256 is logged loudly. Resumability is the client asking again with Range — NIM does —
 // and this handler honoring it (SHP-04).
-func (s *server) serveContentRange(w http.ResponseWriter, r *http.Request, path string, c ShopContent, titleID, device string) {
+func (s *server) serveContentRange(w http.ResponseWriter, r *http.Request, path string, c ShopContent, titleID, device string, c2Content bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		atumErr(w, r, 404, "content file missing", path)
@@ -385,6 +385,44 @@ func (s *server) serveContentRange(w http.ResponseWriter, r *http.Request, path 
 		log.Printf("[shop] atum: %s for %s/%s: %d/%d bytes (client %s)", err, titleID, c.ContentID, n, end-start+1, device)
 	}
 	s.shop.noteServed(titleID, c, start, n)
+	if c2Content && err == nil && start+n >= size {
+		s.maybeCompleteDownloadTask(titleID, c, device)
+	}
+}
+
+// maybeCompleteDownloadTask marks open pushmo tasks completed once NIM finishes fetching
+// the target content NCA over c2. Control/meta fetches (e.g. HOME icon loads or CNMT
+// probes) are ignored; when a title has a published patch, completion waits for the patch
+// NCA so base+patch installs finish both halves before leaving pushmo.
+func (s *server) maybeCompleteDownloadTask(titleID string, c ShopContent, device string) {
+	if isSharedDeviceID(device) || c.ContentType == "meta" || c.ContentType == "control" {
+		return
+	}
+	t, isPatch := s.shop.meta(titleID)
+	if t == nil {
+		return
+	}
+	s.shop.mu.Lock()
+	hasPatch := t.Patch != nil
+	appID := t.TitleID
+	s.shop.mu.Unlock()
+	if hasPatch && !isPatch {
+		return
+	}
+	accounts := s.shop.accountsForDevice(device)
+	seen := make(map[string]bool, len(accounts))
+	for _, a := range accounts {
+		seen[a] = true
+	}
+	for _, a := range s.consoleAccounts(device) {
+		if !seen[a] {
+			seen[a] = true
+			accounts = append(accounts, a)
+		}
+	}
+	if n := s.shop.completeOpenTasksFor(accounts, appID); n > 0 {
+		log.Printf("[shop] atum: completed %d open task(s) for %s (device %s)", n, appID, device)
+	}
 }
 
 // parseRange handles the single byte range NIM sends: "bytes=start-end" or "bytes=start-".

@@ -56,6 +56,9 @@ type deviceLinkTable struct {
 }
 
 func (s *shopState) linkDevice(deviceID, accountID, baasUserID string) *beachDeviceLink {
+	if isSharedDeviceID(deviceID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().Unix()
@@ -99,6 +102,9 @@ func (s *shopState) linksForAccount(accountID string) []*beachDeviceLink {
 }
 
 func (s *shopState) setLinkRegistration(deviceID, accountID, field, value string) {
+	if isSharedDeviceID(deviceID) {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range s.Links.Links {
@@ -251,10 +257,11 @@ func seg(p string, n int) string {
 
 // deviceIdentity is the console's id for a shop request: the dauth device token's sub when
 // presented, else the SDK User-Agent's did. Never a path/body value: a client cannot name
-// someone else's device into the link.
+// someone else's device into the link. Shared sentinel IDs ("openpak-device", all-zero did)
+// return "" so unrelated consoles can never collide on a single link or task list.
 func (s *server) deviceIdentity(r *http.Request) string {
 	if c := s.bearerHeader(r, "DeviceAuthorization"); c != nil {
-		if sub := str(c, "sub"); sub != "" {
+		if sub := str(c, "sub"); !isSharedDeviceID(sub) {
 			return sub
 		}
 	}
@@ -498,6 +505,9 @@ func (s *server) dragons(w http.ResponseWriter, r *http.Request, body []byte) {
 // account linked to it? Both the link (beach) and the entitlement (acquire) are durable,
 // so this survives restarts (SHP-05).
 func (s *shopState) deviceOwnsTitle(deviceID, titleID string) bool {
+	if isSharedDeviceID(deviceID) {
+		return false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, l := range s.Links.Links {
@@ -527,6 +537,9 @@ func (s *shopState) accountOwnsTitle(accountID, titleID string) bool {
 
 // accountsForDevice lists the accounts linked to a device.
 func (s *shopState) accountsForDevice(deviceID string) []string {
+	if isSharedDeviceID(deviceID) {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	seen := map[string]bool{}

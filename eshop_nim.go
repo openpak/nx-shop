@@ -268,17 +268,19 @@ func (s *server) pushmo(w http.ResponseWriter, r *http.Request, body []byte) {
 // pushmoAccounts resolves a pushmo id to the accounts whose downloads it lists.
 func (s *server) pushmoAccounts(id string, r *http.Request) []string {
 	id = strings.ToLower(id)
-	if a := s.shop.accountsForDevice(id); len(a) > 0 {
-		return a
-	}
-	s.shop.mu.Lock()
-	for _, l := range s.shop.Links.Links {
-		if strings.ToLower(l.AccountID) == id {
-			s.shop.mu.Unlock()
-			return []string{l.AccountID}
+	if !isSharedDeviceID(id) {
+		if a := s.shop.accountsForDevice(id); len(a) > 0 {
+			return a
 		}
+		s.shop.mu.Lock()
+		for _, l := range s.shop.Links.Links {
+			if strings.ToLower(l.AccountID) == id {
+				s.shop.mu.Unlock()
+				return []string{l.AccountID}
+			}
+		}
+		s.shop.mu.Unlock()
 	}
-	s.shop.mu.Unlock()
 	return s.shop.accountsForDevice(s.deviceIdentity(r))
 }
 

@@ -1,5 +1,12 @@
 # Changelog -- nx-shop
 
+## Unreleased
+
+- Prevent stale `pushmo` download replays and cross-console sentinel device collisions (`openpak/prds#707`):
+  - Automatically transition open `ShopTask` rows to `completed` (and advance `ShopEntitlement.Version`) when `atum` finishes serving the target `c2` content NCA (waiting for the patch NCA when a title has a published update; ignoring `HEAD`, `c1`, control/meta fetches, and partial ranges).
+  - Expire uncompleted open tasks older than 24 h (`pushmoTaskMaxAge`) out of `pushmo` so abandoned, console-canceled, or legacy pre-fix queued tasks never replay when the `pushmo` ETag changes (e.g., on a Switch Patcher update).
+  - Reject non-unique sentinel device identities (`openpak-device` and all-zero blanked-PRODINFO `did`s) from `deviceIdentity`, `beach` links, digital bundles, and `pushmo` device lookups, and prune any previously persisted sentinel links/redemptions from `shop_state` on startup.
+
 ## v0.5.11 — 2026-12-20
 
 - Fix multi-account `pushmo` task shadowing (openpak/prds#636): collect and sort open download tasks newest-first (`CreatedAt DESC`, `UpdatedAt DESC`, insertion order `DESC`) across all accounts on a console/Penne registration before deduplicating by title ID, so a newer download request from one account is never shadowed by an older open task from an earlier account (which previously caused `pushmo` to return `304 Not Modified` and NIM to silently skip starting the install).
