@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Mitigate `dragons` `/v2/elicenses/revoke` log/traffic flood from FW 23.5/23.6 consoles (`openpak/prds#768`):
+  - Wrap `ServeHTTP` once via `sync.Once` and fold fast `2xx` `dragons` `/elicenses/revoke` responses into 60-second `httplog` summaries (errors and slow responses still log immediately).
+  - Suppress the duplicate `[shop] dragons POST /elicenses/revoke` handler log line on no-op revokes (actual revocations still log) and add bounded per-device pacing (`pacer.go`: burst 4/10s free, 500ms pace above burst) for no-op revokes.
 - Prevent stale `pushmo` download replays and cross-console sentinel device collisions (`openpak/prds#707`):
   - Automatically transition open `ShopTask` rows to `completed` (and advance `ShopEntitlement.Version`) when `atum` finishes serving the target `c2` content NCA (waiting for the patch NCA when a title has a published update; ignoring `HEAD`, `c1`, control/meta fetches, and partial ranges).
   - Expire uncompleted open tasks older than 24 h (`pushmoTaskMaxAge`) out of `pushmo` so abandoned, console-canceled, or legacy pre-fix queued tasks never replay when the `pushmo` ETag changes (e.g., on a Switch Patcher update).

@@ -370,7 +370,9 @@ func (s *server) dragons(w http.ResponseWriter, r *http.Request, body []byte) {
 	device := s.deviceIdentity(r)
 	p = strings.TrimPrefix(p, "/v1")
 	p = strings.TrimPrefix(p, "/v2")
-	log.Printf("[shop] dragons %s %s host=%s device=%s", r.Method, p, shortHost(host), device)
+	if !(p == "/elicenses/revoke" && r.Method == "POST") {
+		log.Printf("[shop] dragons %s %s host=%s device=%s", r.Method, p, shortHost(host), device)
+	}
 
 	switch {
 	// dragonst: the edge token issuer for c2 content. wiki: {title_ids, na_id_tokens,
@@ -476,11 +478,18 @@ func (s *server) dragons(w http.ResponseWriter, r *http.Request, body []byte) {
 			ELicenseIDs []string `json:"elicense_ids"`
 		}
 		json.Unmarshal(body, &in)
+		revoked := 0
 		for _, id := range in.ELicenseIDs {
 			if e := s.shop.entitlementByELicense(id); e != nil {
 				s.shop.revoke(e.AccountID, e.TitleID)
 				log.Printf("[shop] dragons: elicense %s revoked (title %s account %s)", id, e.TitleID, e.AccountID)
+				revoked++
 			}
+		}
+		if revoked == 0 && !s.revokePacer.pace(r, device) {
+			w.Header().Set("Retry-After", "30")
+			http.Error(w, "too many requests", http.StatusTooManyRequests)
+			return
 		}
 		w.WriteHeader(200)
 

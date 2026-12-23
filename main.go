@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/openpak/nx-common/httplog"
 	"github.com/openpak/nx-common/nxapi"
@@ -53,6 +54,10 @@ type server struct {
 	// shopCore is the console-neutral shop catalog; here it only relays game items sold for Rewards
 	// points. nil = the shop lists none.
 	shopCore *shopCoreClient
+
+	loggedOnce  sync.Once
+	loggedServe http.Handler
+	revokePacer loopPacer
 }
 
 // fixedNames are the shop names that were on nx-baas's fixed certificate, kept fixed here:
@@ -69,7 +74,18 @@ var debug = os.Getenv("NX_DEBUG") != ""
 // ServeHTTP routes by host, in nx-baas's order for these families. A host outside them is
 // misrouted -- a stale Traefik router or forward -- and says so with a 421.
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	httplog.Wrap(logPrefix, httplog.Options{UserAgent: func(s string) string { return s }}, http.HandlerFunc(s.serve)).ServeHTTP(w, r)
+	s.loggedOnce.Do(func() {
+		s.loggedServe = httplog.Wrap(logPrefix, httplog.Options{
+			UserAgent: func(s string) string { return s },
+			Aggregate: isNoisyShopRequest,
+		}, http.HandlerFunc(s.serve))
+	})
+	s.loggedServe.ServeHTTP(w, r)
+}
+
+func isNoisyShopRequest(r *http.Request) bool {
+	return strings.HasPrefix(strings.ToLower(hostOf(r)), "dragons.") &&
+		strings.HasSuffix(r.URL.Path, "/elicenses/revoke")
 }
 
 // serve is ServeHTTP's body; ServeHTTP adds the access line (status, duration, never the query).
